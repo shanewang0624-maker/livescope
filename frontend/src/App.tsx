@@ -173,6 +173,28 @@ export default function App() {
         updateSlot={update ? <UpdatePill check={update} /> : null}
       />
 
+      {/* 强制更新提醒条：远端 min_required_version 高于当前版本时不可收起 */}
+      {update?.forced && (
+        <div className="px-3 pt-2.5">
+          <div className="status-strip !py-1" style={{ borderColor: 'var(--state-warn)' }}>
+            <span className="state-dot shrink-0" style={{ color: 'var(--state-warn)' }}>
+              需要更新
+            </span>
+            <span className="min-w-0 truncate text-ink-secondary">
+              当前 v{update.current} 已低于最低支持版本 v{update.manifest?.version || update.latest}，
+              请先完成更新再继续使用（数据与授权不受影响）
+            </span>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('livescope:open-update'))}
+              className="ml-auto inline-flex h-5 shrink-0 items-center rounded-sm border border-line-strong bg-subtle px-1.5 text-2xs text-ink transition-colors hover:bg-white/[0.06]"
+            >
+              去更新
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 首启动旧数据探测提示：只读、克制、可收起 */}
       <div
         className="grid overflow-hidden transition-[grid-template-rows,opacity] duration-200 ease-out"

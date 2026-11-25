@@ -24,6 +24,10 @@ login-qr.png
 *.pid
 scripts/_tmp/
 
+# 打包产物（可随时用 tools/build_release.py 重新生成，绝不入库）
+build/
+dist_release/
+
 # 编辑器
 .vscode/
 .idea/

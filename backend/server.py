@@ -606,9 +606,10 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
     data_paths = paths_mod.DataPaths.resolve()
     legacy = paths_mod.probe_legacy_data(data_paths)
 
-    # 更新源优先级：显式参数 → 环境变量 → 数据目录 updates.json
+    # 更新源优先级：显式参数 → 环境变量 → config.json → 内置 GitHub Release
+    cfg = paths_mod.user_config(data_paths)
     source = update_repo or updater_mod.resolve_source(data_paths.root)
-    updater_mod.configure(source)
+    updater_mod.configure(source, str(cfg.get("mirror_prefix") or ""))
 
     if legacy.detected:
         LOG.info("检测到旧版数据（只读，未修改）：%s", ", ".join(legacy.paths))

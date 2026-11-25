@@ -142,6 +142,17 @@ export default function LicenseGate({ status, onActivated }: Props) {
             <ShieldCheck size={12} strokeWidth={1.6} />
             Ed25519 离线验签，不上传任何数据，断网可用
           </div>
+
+          {/* 操作路径：把「下一步做什么」直接摆在弹窗里，不用去翻文档 */}
+          <ol className="space-y-1 rounded-sm border border-line-subtle bg-elevated/60 px-3 py-2 text-2xs leading-[1.7] text-ink-secondary">
+            <li>1. 复制上方机器码</li>
+            <li>2. 联系发行方获取授权码（一机一码）</li>
+            <li>3. 粘贴激活 —— 更新软件不会丢失授权</li>
+          </ol>
+
+          <p className="text-center text-[10.5px] leading-[1.6] text-ink-muted/80">
+            仅供个人学习与内部测试，严禁商业用途及二次分发
+          </p>
         </div>
       </div>
     </div>

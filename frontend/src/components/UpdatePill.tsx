@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUpCircle, Download, RotateCw, X } from 'lucide-react'
+import { ArrowUpCircle, Download, RotateCw, ShieldCheck, X } from 'lucide-react'
 import { formatBytes, updateApi, type DownloadProgress, type UpdateCheck } from '../lib/api'
 
 interface Props {
@@ -55,6 +55,13 @@ export default function UpdatePill({ check, onDismiss }: Props) {
   }, [open, poll, stopPolling])
 
   useEffect(() => () => stopPolling(), [stopPolling])
+
+  // 强制更新提醒条通过自定义事件把浮层顶开（避免把更新状态提升到 App）
+  useEffect(() => {
+    const open_ = () => setOpen(true)
+    window.addEventListener('livescope:open-update', open_)
+    return () => window.removeEventListener('livescope:open-update', open_)
+  }, [])
 
   const download = async () => {
     setBusy(true)
@@ -129,6 +136,12 @@ export default function UpdatePill({ check, onDismiss }: Props) {
           <div className="px-3.5 py-3">
             <p className="whitespace-pre-line text-xs leading-[1.75] text-ink-secondary">
               {check.manifest?.release_notes || '本次更新未附带说明。'}
+            </p>
+
+            {/* 打消升级顾虑：用户最怕的是「更新完要重新激活/重新扫码」 */}
+            <p className="mt-2 flex items-start gap-1.5 text-[10.5px] leading-[1.6] text-ink-muted">
+              <ShieldCheck size={11} strokeWidth={1.7} className="mt-[2px] shrink-0" />
+              更新仅替换程序文件，您的授权码与抖音登录态将完整保留
             </p>
 
             {progress?.total ? (

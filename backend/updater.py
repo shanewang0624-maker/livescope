@@ -39,6 +39,19 @@ DEFAULT_SHA_CHUNK = 1 << 20
 # 国内镜像前缀：命中后把 https://github.com/... 换成 <mirror>/owner/repo/releases/...
 GITHUB_PREFIX = "https://github.com/"
 
+# 公开发布仓库（只托管 Release 压缩包与 manifest.json，源码不进该库）。
+# 可被环境变量 LIVESCOPE_RELEASE_REPO 或 config.json 的 release_repo 覆盖。
+DEFAULT_RELEASE_REPO = "SHANE/livescope-releases"
+
+
+def release_repo() -> str:
+    return (os.environ.get("LIVESCOPE_RELEASE_REPO", "").strip() or DEFAULT_RELEASE_REPO).strip("/")
+
+
+def default_source() -> str:
+    """GitHub Release 的 manifest 直链（latest/download 永远指向最新一次发布）。"""
+    return f"{GITHUB_PREFIX}{release_repo()}/releases/latest/download/{MANIFEST_NAME}"
+
 
 # ── 数据模型 ──────────────────────────────────────────────────────────
 @dataclass
@@ -62,9 +75,9 @@ class Manifest:
         }
 
     def resolved_url(self) -> str:
-        """支持镜像加速：把 GitHub 直链换成镜像前缀。"""
+        """支持镜像加速：把 GitHub 直链换成镜像前缀（manifest 自带优先，其次全局配置）。"""
         url = self.download_url
-        prefix = self.mirror_prefix or os.environ.get("LIVESCOPE_MIRROR_PREFIX", "")
+        prefix = self.mirror_prefix or MIRROR_PREFIX or os.environ.get("LIVESCOPE_MIRROR_PREFIX", "")
         if prefix and url.startswith(GITHUB_PREFIX):
             tail = url[len(GITHUB_PREFIX) :]
             return prefix.rstrip("/") + "/" + tail
@@ -113,28 +126,43 @@ def is_newer(latest: str, current: str) -> bool:
 
 # ── 配置 ──────────────────────────────────────────────────────────────
 UPDATE_SOURCE = ""
+# 全局镜像前缀（来自 config.json / 环境变量），manifest 里自带的前缀优先
+MIRROR_PREFIX = ""
 
 
-def configure(source: str) -> None:
-    """设置更新源（GitHub 仓库地址，或直接指向 manifest.json）。"""
-    global UPDATE_SOURCE
+def configure(source: str, mirror: str = "") -> None:
+    """设置更新源（GitHub 仓库地址，或直接指向 manifest.json）与镜像前缀。"""
+    global UPDATE_SOURCE, MIRROR_PREFIX
     UPDATE_SOURCE = (source or "").strip()
+    MIRROR_PREFIX = (mirror or os.environ.get("LIVESCOPE_MIRROR_PREFIX", "")).strip()
 
 
 def resolve_source(data_root: Path | None = None) -> str:
-    """优先级：环境变量 → data/updates.json → 内置默认（空 = 关闭检查）。"""
+    """优先级：环境变量 → config.json → data/updates.json → 内置 GitHub Release。"""
     env = os.environ.get("LIVESCOPE_UPDATE_URL", "").strip()
     if env:
         return env
     if data_root:
-        cfg = data_root / "updates.json"
+        cfg = data_root / "config.json"
         if cfg.is_file():
             try:
                 data = json.loads(cfg.read_text(encoding="utf-8"))
-                return str(data.get("source", "")).strip()
-            except (OSError, json.JSONDecodeError):
+                repo = str(data.get("release_repo", "") or "").strip().strip("/")
+                if repo:
+                    return (repo if repo.lower().endswith(".json")
+                            else f"{GITHUB_PREFIX}{repo}/releases/latest/download/{MANIFEST_NAME}")
+            except (OSError, json.JSONDecodeError, ValueError):
                 pass
-    return ""
+        legacy_cfg = data_root / "updates.json"
+        if legacy_cfg.is_file():
+            try:
+                data = json.loads(legacy_cfg.read_text(encoding="utf-8"))
+                source = str(data.get("source", "")).strip()
+                if source:
+                    return source
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+    return default_source()
 
 
 # ── manifest 拉取 ─────────────────────────────────────────────────────

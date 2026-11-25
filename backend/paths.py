@@ -71,6 +71,42 @@ class DataPaths:
         }
 
 
+# ── 用户配置（%LOCALAPPDATA%\LiveScope\config.json）──────────────────
+# 只放运维级开关，不放敏感信息；读不到/写坏了都必须降级到默认值，绝不阻断启动。
+CONFIG_NAME = "config.json"
+
+DEFAULT_CONFIG: dict = {
+    # ASR 并发 worker。模型是 4.4GB fp16，每个 worker 一份显存；
+    # 默认 1，与旧版 18765 双开时留足余量（用户拍板）。
+    "asr_workers": 1,
+    # GitHub 加速前缀，例如 https://ghfast.top/ ；留空则直连
+    "mirror_prefix": "",
+    # 更新源覆盖（owner/repo 或完整 manifest 地址），留空用内置默认
+    "release_repo": "",
+}
+
+
+def user_config(paths: "DataPaths") -> dict:
+    """读取用户配置：合并默认值，任何异常都退回默认。
+
+    首次运行时把默认值落盘一份，用户才有东西可改（`asr_workers` /
+    `mirror_prefix` / `release_repo`）。
+    """
+    cfg = dict(DEFAULT_CONFIG)
+    file = paths.root / CONFIG_NAME
+    try:
+        if file.is_file():
+            data = json.loads(file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg.update({k: v for k, v in data.items() if v not in (None, "")})
+        else:
+            file.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8")
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+    return cfg
+
+
 @dataclass
 class LegacyReport:
     detected: bool = False

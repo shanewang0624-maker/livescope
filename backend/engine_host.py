@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -65,12 +66,37 @@ def _ffmpeg_has_network(exe: Path) -> bool:
     return bool(re.search(r"^\s*(https?|tcp)\s*$", out or "", re.MULTILINE))
 
 
+def _bundled_ffmpeg() -> Path | None:
+    """发行包里自带的 ffmpeg（runtime/bin/ffmpeg.exe），优先级最高。
+
+    `sys.executable` 在发行包中是 `runtime/pythonw.exe`，所以 bin 就在它旁边；
+    开发态再兜一个 `<repo>/runtime/bin`，方便本地验证与首次打包。
+    """
+    for folder in (Path(sys.executable).resolve().parent / "bin",
+                   Path(__file__).resolve().parent.parent / "runtime" / "bin"):
+        exe = folder / "ffmpeg.exe"
+        if exe.is_file() and _ffmpeg_has_network(exe):
+            return exe
+    return None
+
+
 def ensure_ffmpeg() -> str:
     """确保 `shutil.which("ffmpeg")` 命中的是支持网络的 FFmpeg。
 
     引擎侧写死的是 `shutil.which("ffmpeg")`，没有覆盖钩子；所以这里在装配层
     把可用目录顶到 PATH 最前面——这是唯一允许的注入点，不改引擎逻辑。
+
+    优先级：显式环境变量 → 包内自带 → PATH（若支持网络）→ 常见安装位置。
     """
+    override = os.environ.get("LIVESCOPE_FFMPEG", "").strip()
+    if override and Path(override).is_file() and _ffmpeg_has_network(Path(override)):
+        return override
+
+    bundled = _bundled_ffmpeg()
+    if bundled is not None:
+        os.environ["PATH"] = str(bundled.parent) + os.pathsep + os.environ.get("PATH", "")
+        return str(bundled)
+
     current = shutil.which("ffmpeg")
     if current and _ffmpeg_has_network(Path(current)):
         return current
@@ -214,7 +240,11 @@ class EngineHost:
 
         from speech import SpeechService
 
-        self.speech = SpeechService(audio_dir, self.store)
+        # worker 数走用户配置（默认 1）：模型 4.4GB fp16，每个 worker 一份显存，
+        # 与旧版 18765 双开时不能各开 2 份抢 16GB 卡。
+        self.config = paths_mod.user_config(self.paths)
+        workers = max(1, min(4, int(self.config.get("asr_workers") or 1)))
+        self.speech = SpeechService(audio_dir, self.store, worker_count=workers)
 
         from monitor import Monitor, NoopRecorder
 
