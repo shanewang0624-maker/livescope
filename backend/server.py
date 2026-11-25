@@ -1,0 +1,305 @@
+"""观播台 · LiveScope 本地服务（aiohttp）。
+
+职责：
+- 托管 frontend/dist 静态产物，并做 SPA fallback（刷新子路由不 404）
+- /api/health      健康与运行环境
+- /api/mock/stream Phase 0 的 SSE 压测流（Phase 1 后由真实引擎替换）
+
+端口固定 18766，与旧版 18765 彻底隔离，允许新旧双开。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import mimetypes
+import random
+import sys
+import time
+from pathlib import Path
+
+from aiohttp import web
+
+# 允许以 `python backend/server.py` 或 `python desktop/main.py` 两种方式启动
+BACKEND_DIR = Path(__file__).resolve().parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+import license as license_mod  # noqa: E402
+import paths as paths_mod  # noqa: E402
+import updater as updater_mod  # noqa: E402
+
+APP_VERSION = "0.1.0"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 18766
+
+DIST_DIR = BACKEND_DIR.parent / "frontend" / "dist"
+
+# 桌面壳在创建窗口后注册的真实窗口对象；纯后端模式（浏览器调试）下为 None
+_window_ref = None
+# 自行跟踪最大化状态：pywebview 的 window.maximized 是事件驱动更新的，
+# Invoke 之后立刻读会读到旧值，导致「还原」被误判成再最大化一次。
+_win_state = {"maximized": False}
+
+
+def set_window(win) -> None:
+    """由 desktop/main.py 在 create_window 之后调用。"""
+    global _window_ref
+    _window_ref = win
+    _win_state["maximized"] = False
+
+
+def app_window():
+    return _window_ref
+
+CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https:; "
+    "connect-src 'self'; "
+    "font-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'"
+)
+
+LOG = logging.getLogger("livescope")
+
+CHAT_NAMES = ["小鹿", "阿哲", "Forest", "零点", "橘子汽水", "Nova", "山有木兮", "晚风", "K.", "青柠"]
+CHAT_TEXTS = [
+    "这个颜色好显白", "主播身高体重多少呀", "30 号还有货吗", "刚拍了一件", "链接在哪",
+    "这个和上次那件一样吗", "面料是纯棉吗", "已下单，等发货", "能便宜点吗",
+    "有没有大码", "好看好看", "库存还有多少",
+]
+SPEECH_TEXTS = [
+    "欢迎刚进来的宝宝，我们现在在播的是这一季的新款外套，面料是双面呢，垂感特别好。",
+    "手上这个尺码是 M 码，160 身高 100 斤穿 M 码刚好，喜欢宽松的可以拍大一码。",
+    "这件有三个颜色，黑色、燕麦色和雾霾蓝，黑色最百搭，燕麦色最显白。",
+    "价格是 399，今天直播间下单减 50，到手 349，还包邮。",
+    "小黄车 12 号链接就是这一件，点进去可以直接拍，尺码表在商品详情里。",
+]
+
+_seq = 0
+
+
+def _next_id() -> int:
+    global _seq
+    _seq += 1
+    return _seq
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _make_chat() -> dict:
+    return {
+        "id": _next_id(),
+        "user": random.choice(CHAT_NAMES),
+        "text": random.choice(CHAT_TEXTS),
+        "ts": _now_ms(),
+    }
+
+
+def _make_speech() -> dict:
+    return {"id": _next_id(), "ts": _now_ms(), "text": random.choice(SPEECH_TEXTS)}
+
+
+@web.middleware
+async def security_headers(request: web.Request, handler):
+    response = await handler(request)
+    response.headers.setdefault("Content-Security-Policy", CSP)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
+
+
+# ── API ────────────────────────────────────────────────────────────────
+async def api_health(request: web.Request) -> web.Response:
+    ctx: dict = request.app["ctx"]
+    status = license_mod.verify_license()
+    return web.json_response(
+        {
+            "ok": True,
+            "name": "观播台 · LiveScope",
+            "version": APP_VERSION,
+            "data_dir": str(ctx["paths"].root),
+            "paths": ctx["paths"].as_dict(),
+            "license": status.as_dict(),
+            "legacy_data_detected": ctx["legacy"].detected,
+            "legacy_paths": ctx["legacy"].paths,
+            "legacy_details": ctx["legacy"].details,
+            "desktop": ctx["desktop"],
+        }
+    )
+
+
+async def api_update_check(request: web.Request) -> web.Response:
+    """Phase 0：仅做协议演示与连通性验证，不执行替换。"""
+    ctx: dict = request.app["ctx"]
+    repo = request.query.get("repo") or ctx.get("update_repo", "")
+    if not repo:
+        return web.json_response({"update_available": False, "current": APP_VERSION, "error": "未配置更新仓库"})
+    result = await updater_mod.check_update(repo, APP_VERSION)
+    return web.json_response(result.as_dict())
+
+
+async def api_mock_stream(request: web.Request) -> web.StreamResponse:
+    """SSE 压测流：22 次/秒批次，每次 1–3 条弹幕 + 周期性话术。
+
+    设计目的：让前端虚拟列表在接近真实高峰的速率下被压测，
+    同时验证 rAF 合批是否把 React 重渲染次数压住了。
+    """
+    response = web.StreamResponse(
+        headers={
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+    )
+    await response.prepare(request)
+
+    tick = 0
+    try:
+        await response.write(b": connected\n\n")
+        while True:
+            tick += 1
+            payload: dict = {"chats": [_make_chat() for _ in range(random.randint(1, 3))]}
+            if tick % 18 == 0:
+                payload["speech"] = [_make_speech()]
+            chunk = f"data: {json.dumps({'type': 'batch', 'payload': payload}, ensure_ascii=False)}\n\n"
+            await response.write(chunk.encode("utf-8"))
+            await asyncio.sleep(0.045)
+    except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
+        pass
+    finally:
+        try:
+            await response.write_eof()
+        except (ConnectionResetError, RuntimeError):
+            pass
+    return response
+
+
+async def api_window(request: web.Request) -> web.Response:
+    """窗口控制（最小化 / 最大化切换 / 关闭 / 状态）。
+
+    为什么不用 pywebview 的 js_api：pywebview 6 的 js_api 由它自己的内置
+    HTTP 服务器托管（window.js_api_endpoint 依赖 http.global_server），
+    本项目自带 aiohttp 托管前端，因此 window.pywebview 永远不会被注入。
+    改为自家 HTTP 接口 + 桌面壳注册的 window 对象，跨线程调用由 pywebview
+    内部 Invoke 保证安全。
+    """
+    action = request.match_info["action"]
+    win = app_window()
+
+    if action == "state":
+        return web.json_response(
+            {
+                "desktop": win is not None,
+                "maximized": _win_state["maximized"] if win else False,
+            }
+        )
+
+    if win is None:
+        return web.json_response({"ok": False, "error": "当前不在桌面壳内运行"}, status=503)
+
+    try:
+        if action == "minimize":
+            win.minimize()
+        elif action == "maximize":
+            if _win_state["maximized"]:
+                win.restore()
+                _win_state["maximized"] = False
+            else:
+                win.maximize()
+                _win_state["maximized"] = True
+        elif action == "close":
+            win.destroy()
+        else:
+            raise web.HTTPNotFound()
+    except web.HTTPNotFound:
+        raise
+    except Exception as exc:  # noqa: BLE001 — 窗口已销毁等情况不应让前端 500 崩掉
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    return web.json_response({"ok": True, "maximized": _win_state["maximized"]})
+
+
+# ── 静态 + SPA fallback ────────────────────────────────────────────────
+async def spa_handler(request: web.Request) -> web.StreamResponse:
+    rel = request.match_info.get("tail", "")
+    if rel.startswith("api/"):
+        raise web.HTTPNotFound()
+
+    dist = request.app["ctx"]["dist"]
+    index = dist / "index.html"
+
+    if rel:
+        candidate = (dist / rel).resolve()
+        try:
+            inside = candidate.is_relative_to(dist.resolve())
+        except AttributeError:  # Python < 3.9 兜底
+            inside = str(candidate).startswith(str(dist.resolve()))
+        if inside and candidate.is_file():
+            ctype, _ = mimetypes.guess_type(str(candidate))
+            headers = {}
+            # 带 hash 的构建产物可长缓存，index.html 必须不缓存
+            if "/assets/" in str(candidate) or "\\assets\\" in str(candidate):
+                headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            return web.FileResponse(candidate, headers=headers)
+
+    if not index.is_file():
+        return web.Response(
+            status=503,
+            text="前端尚未构建。请先执行：cd frontend && npm install && npm run build",
+            content_type="text/plain",
+        )
+
+    return web.FileResponse(index, headers={"Cache-Control": "no-store"})
+
+
+def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_repo: str = "") -> web.Application:
+    data_paths = paths_mod.DataPaths.resolve()
+    legacy = paths_mod.probe_legacy_data(data_paths)
+
+    if legacy.detected:
+        LOG.info("检测到旧版数据（只读，未修改）：%s", ", ".join(legacy.paths))
+        paths_mod.write_first_run_marker(
+            data_paths,
+            {
+                "first_run": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "version": APP_VERSION,
+                "legacy_detected": legacy.paths,
+            },
+        )
+
+    app = web.Application(middlewares=[security_headers])
+    app["ctx"] = {
+        "paths": data_paths,
+        "legacy": legacy,
+        "dist": (dist or DIST_DIR).resolve(),
+        "desktop": desktop_mode,
+        "update_repo": update_repo,
+    }
+
+    app.router.add_get("/api/health", api_health)
+    app.router.add_get("/api/update/check", api_update_check)
+    app.router.add_get("/api/mock/stream", api_mock_stream)
+    app.router.add_get("/api/window/{action}", api_window)
+    app.router.add_post("/api/window/{action}", api_window)
+    app.router.add_get("/{tail:.*}", spa_handler)
+
+    return app
+
+
+def run(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, desktop_mode: bool = False) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    app = create_app(desktop_mode=desktop_mode)
+    LOG.info("LiveScope 本地服务启动：http://%s:%d", host, port)
+    web.run_app(app, host=host, port=port, print=None)
+
+
+if __name__ == "__main__":
+    run()

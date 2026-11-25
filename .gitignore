@@ -1,0 +1,31 @@
+# 依赖与构建产物
+node_modules/
+dist/
+.vite/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# 用户数据（绝不入库）
+user_data/
+data/
+models/
+chrome-profile/
+*.sqlite*
+*.db
+login-qr.png
+
+# 日志与临时
+*.log
+*.pid
+scripts/_tmp/
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
