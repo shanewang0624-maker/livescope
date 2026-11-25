@@ -134,3 +134,165 @@ def write_first_run_marker(paths: DataPaths, payload: dict) -> None:
     if marker.exists():
         return
     marker.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ── 登录态最小集初始化（Phase 3.1.2）─────────────────────────────────────
+# 旧 profile 整包 1.6 GB（含缓存），但**纯登录态只有约 4 MB**：
+#   Local State(360K) + Default/Network/Cookies(64K) + Default/Local Storage/
+#   + Default/Preferences + Default/Login Data(40K)
+# Cookies 在现代 Chrome 位于 Default/Network/Cookies，不是 Default/Cookies。
+# DPAPI 绑定当前 Windows 用户 → 同机同用户只读复制即可解密，无需重新扫码登录。
+PROFILE_MINIMAL_FILES = (
+    "Local State",
+    "Default/Network/Cookies",
+    "Default/Preferences",
+    "Default/Login Data",
+)
+PROFILE_MINIMAL_DIRS = ("Default/Local Storage",)
+
+LEGACY_PROFILE_CANDIDATES = tuple(base / "chrome-profile" for base in LEGACY_CANDIDATES)
+
+
+@dataclass
+class ProfileBootstrap:
+    """登录态初始化的结果（给前端/日志看的那一份）。"""
+
+    action: str = "missing"          # kept / copied / skipped / missing
+    source: str = ""
+    copied: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    message: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "action": self.action,
+            "source": self.source,
+            "copied": self.copied,
+            "skipped": self.skipped,
+            "message": self.message,
+        }
+
+
+def chrome_process_count() -> int:
+    """数一下本机 chrome.exe 进程数（仅供提示，不做阻断依据）。
+
+    沙箱禁用了 wmic / CIM，能用的只有 tasklist；它拿不到命令行参数，
+    因此判断不了「哪个 profile 被占用」，所以这里只当提示用，
+    真正的保护是「源目录只读复制 + PermissionError 即跳过」。
+    """
+    if platform.system() != "Windows":
+        return 0
+    try:
+        import subprocess
+
+        out = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/NH"],
+            capture_output=True, text=True, timeout=8,
+        )
+        return sum(1 for line in (out.stdout or "").splitlines() if "chrome.exe" in line.lower())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _has_login_state(profile: Path) -> bool:
+    cookies = profile / "Default" / "Network" / "Cookies"
+    try:
+        return cookies.is_file() and cookies.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _cookie_mtime(profile: Path) -> float:
+    try:
+        return (profile / "Default" / "Network" / "Cookies").stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def bootstrap_chrome_profile(paths: DataPaths, *, force: bool = False) -> ProfileBootstrap:
+    """把旧 profile 的「登录态最小集」只读复制到新目录。
+
+    三条纪律：
+    1. **源目录全程只读**：只用 copy2 读，不在旧目录建文件、不改时间戳。
+    2. **谁更新用谁的**：新目录的 Cookies 比旧目录新 → 说明用户在新版里扫码登录过，
+       直接 kept，绝不用旧态覆盖新态。
+    3. **占用即跳过**：Cookies 被 Chrome 独占（连备份语义都绕不过）时逐项容错，
+       能拿几项拿几项，并把缺的项如实报给前端。
+    """
+    target = paths.chrome_profile
+    source = next((p for p in LEGACY_PROFILE_CANDIDATES if _has_login_state(p)), None)
+
+    if not force and _has_login_state(target):
+        if source is None or _cookie_mtime(target) >= _cookie_mtime(source):
+            return ProfileBootstrap(
+                action="kept",
+                source=str(target),
+                message="新目录登录态不比旧版旧，未做复制",
+            )
+    if source is None:
+        return ProfileBootstrap(
+            action="missing",
+            message="未找到可复用的旧版登录态，首次使用请点「打开直播间」在浏览器里扫码登录",
+        )
+
+    import shutil
+
+    result = ProfileBootstrap(action="copied", source=str(source))
+    running = chrome_process_count()
+    locked: list[str] = []
+
+    def _copy_file(rel: str) -> None:
+        src = source / rel
+        if not src.is_file():
+            result.skipped.append(rel)
+            return
+        dst = target / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(src, dst)  # copy2 只读源文件，绝不写源目录
+            result.copied.append(rel)
+        except (PermissionError, OSError):
+            # Chrome 对 Cookies 用的是独占共享模式：普通读取、备份语义
+            # （FILE_FLAG_BACKUP_SEMANTICS）都绕不过去，只能等它松手。
+            locked.append(rel)
+
+    for rel in PROFILE_MINIMAL_FILES:
+        _copy_file(rel)
+
+    for rel in PROFILE_MINIMAL_DIRS:
+        src = source / rel
+        if not src.is_dir():
+            result.skipped.append(rel + "/")
+            continue
+        dst = target / rel
+        try:
+            if dst.exists():
+                shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst)
+            result.copied.append(rel + "/")
+        except (PermissionError, OSError):
+            locked.append(rel + "/")
+
+    if locked:
+        result.action = "locked"
+        result.skipped.extend(locked)
+        result.message = (
+            f"以下登录态文件正被旧版浏览器独占（{', '.join(locked)}）。"
+            "请先关闭旧版里正在监控的浏览器窗口（旧版主程序可以继续开着），再刷新本页重试；"
+            "本次对旧目录全程只读，未做任何写入。"
+        )
+        if _has_login_state(target) and result.action == "locked":
+            result.message += " 已复制的部分文件仍可让采集正常工作。"
+        return result
+
+    if not _has_login_state(target):
+        result.action = "skipped"
+        result.message = "复制完成但未拿到 Cookies，可能是旧版没有登录抖音"
+        return result
+
+    result.message = (
+        f"已从旧版只读复制 {len(result.copied)} 项登录态（约 4MB），无需重新扫码。"
+        + (f" 提示：检测到本机有 {running} 个 chrome.exe 进程。" if running else "")
+    )
+    return result
+

@@ -7,8 +7,7 @@ import Placeholder from './pages/Placeholder'
 import LicenseGate from './components/LicenseGate'
 import UpdatePill from './components/UpdatePill'
 import { desktop, fitViewport, waitForShell, type AppInfo } from './lib/desktop'
-import { licenseApi, updateApi, type LicenseStatus, type UpdateCheck } from './lib/api'
-import { MOCK_ROOMS, type Room } from './mocks/feed'
+import { licenseApi, roomsApi, updateApi, type LicenseStatus, type RoomDTO, type UpdateCheck } from './lib/api'
 
 export const DESIGN_W = 1440
 export const DESIGN_H = 900
@@ -22,8 +21,8 @@ const pathToPage = (path: string): PageKey => {
 
 export default function App() {
   const [page, setPage] = useState<PageKey>(() => pathToPage(window.location.pathname))
-  const [rooms, setRooms] = useState<Room[]>(MOCK_ROOMS)
-  const [activeRoom, setActiveRoom] = useState<string>(MOCK_ROOMS[0].id)
+  const [rooms, setRooms] = useState<RoomDTO[]>([])
+  const [activeRoom, setActiveRoom] = useState<string>('')
   const [serviceOk, setServiceOk] = useState(false)
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [desktopReady, setDesktopReady] = useState(false)
@@ -32,6 +31,24 @@ export default function App() {
   const [legacyHidden, setLegacyHidden] = useState(false)
   const [license, setLicense] = useState<LicenseStatus | null>(null)
   const [update, setUpdate] = useState<UpdateCheck | null>(null)
+
+  // 房间列表：拉取 + 5 秒轮询（在线人数/开播状态由后端监控器持续刷新）
+  const loadRooms = useCallback(async () => {
+    try {
+      const res = await roomsApi.list()
+      const list = res.rooms ?? []
+      setRooms(list)
+      setActiveRoom((cur) => (cur && list.some((r) => r.id === cur) ? cur : (list[0]?.id ?? '')))
+    } catch {
+      /* 后端未就绪：保持当前列表，不闪空 */
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadRooms()
+    const timer = window.setInterval(() => void loadRooms(), 5000)
+    return () => window.clearInterval(timer)
+  }, [loadRooms])
 
   // 启动：健康检查 → 视口校准 → 壳信息 → 桌面能力可用性
   useEffect(() => {
@@ -107,6 +124,43 @@ export default function App() {
   const showLegacy = !!info?.legacy_data_detected && !legacyHidden && page === 'monitor'
   const locked = license !== null && !license.valid
 
+  // 开启/暂停监控：后端是唯一事实来源，改完立刻回读
+  const toggleMonitor = useCallback(
+    async (id: string) => {
+      const room = rooms.find((r) => r.id === id)
+      if (!room) return
+      setRooms((prev) => prev.map((r) => (r.id === id ? { ...r, monitored: !r.monitored } : r)))
+      try {
+        await roomsApi.monitor(id, !room.monitored)
+      } catch {
+        /* 失败时下一轮轮询会纠正乐观更新 */
+      }
+      void loadRooms()
+    },
+    [rooms, loadRooms],
+  )
+
+  const addRoom = useCallback(
+    async (url: string, name: string): Promise<string | null> => {
+      try {
+        const res = await roomsApi.add(url, name)
+        await loadRooms()
+        if (res.room?.id) setActiveRoom(res.room.id)
+        // 添加即开监控，省一步点击
+        try {
+          await roomsApi.monitor(res.room.id, true)
+        } catch {
+          /* 容量上限等错误在上一步已拦过，这里静默 */
+        }
+        void loadRooms()
+        return null
+      } catch (err) {
+        return err instanceof Error ? err.message : '添加失败'
+      }
+    },
+    [loadRooms],
+  )
+
   return (
     <div className="flex h-full flex-col bg-canvas text-ink">
       <Titlebar
@@ -157,14 +211,25 @@ export default function App() {
             rooms={rooms}
             activeId={activeRoom}
             onSelect={setActiveRoom}
-            onToggle={onToggleMonitor(setRooms)}
+            onToggle={(id) => void toggleMonitor(id)}
             collapsed={sidebarCollapsed}
             onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+            onAdd={addRoom}
+            onRefresh={() => void loadRooms()}
           />
         )}
 
         <main className="flex min-w-0 flex-1 flex-col">
-          {page === 'monitor' && <Monitor room={current} />}
+          {page === 'monitor' &&
+            (current ? (
+              <Monitor
+                key={current.id}
+                room={current}
+                onRoomPatched={() => void loadRooms()}
+              />
+            ) : (
+              <EmptyMonitor onAdd={() => void loadRooms()} />
+            ))}
           {page === 'room' && <Placeholder title="监控室" desc="多路并列监看，Phase 2 接入。" />}
           {page === 'history' && <Placeholder title="历史直播" desc="历史归档与复盘，Phase 3 接入。" />}
           {page === 'agent' && <Placeholder title="内容 Agent" desc="话术生成与内容工作流，Phase 4 接入。" />}
@@ -187,7 +252,22 @@ export default function App() {
   )
 }
 
-function onToggleMonitor(setRooms: React.Dispatch<React.SetStateAction<Room[]>>) {
-  return (id: string) =>
-    setRooms((prev) => prev.map((r) => (r.id === id ? { ...r, monitored: !r.monitored } : r)))
+/** 空态：没有直播间时不要摆一个假的监控台 */
+function EmptyMonitor({ onAdd }: { onAdd: () => void }) {
+  return (
+    <div className="panel flex h-full flex-col items-center justify-center gap-3">
+      <div className="text-[13px] font-medium text-ink">还没有添加直播间</div>
+      <div className="max-w-[380px] text-center text-2xs leading-relaxed text-ink-muted">
+        在左侧点「+」粘贴抖音直播间链接（形如 live.douyin.com/123456789），
+        添加后会自动开始采集：直播间信息、实时弹幕、小黄车与实时话术。
+      </div>
+      <button
+        type="button"
+        onClick={onAdd}
+        className="inline-flex h-7 items-center rounded-sm border border-line-strong bg-subtle px-3 text-2xs text-ink transition-colors hover:bg-white/[0.06]"
+      >
+        刷新列表
+      </button>
+    </div>
+  )
 }

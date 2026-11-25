@@ -95,3 +95,59 @@ export function formatBytes(n: number): string {
   }
   return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`
 }
+
+// ── 真实引擎：房间 ────────────────────────────────────────────────────
+export interface RoomDTO {
+  id: string
+  name: string
+  title: string
+  live: boolean
+  online: number
+  avatarHue: number
+  monitored: boolean
+  status: string
+  url: string
+  avatar: string
+  chat: boolean
+  speech: boolean
+  error: string
+  last_success: string
+}
+
+export const roomsApi = {
+  list: () => getJson<{ ok: boolean; rooms: RoomDTO[] }>('/api/rooms'),
+  add: (url: string, name = '') =>
+    getJson<{ ok: boolean; room: RoomDTO }>('/api/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, name }),
+    }),
+  remove: (id: string) => getJson<{ ok: boolean }>(`/api/rooms/${id}`, { method: 'DELETE' }),
+  monitor: (id: string, enabled: boolean) =>
+    getJson<{ ok: boolean; room: RoomDTO }>(`/api/rooms/${id}/monitor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }),
+  open: (id: string) =>
+    getJson<{ ok: boolean; message?: string; error?: string; navigated?: boolean }>(
+      `/api/rooms/${id}/open`,
+      { method: 'POST' },
+    ),
+}
+
+export interface EngineStatus {
+  started: boolean
+  uptime: number
+  rooms: number
+  monitor_responsive: boolean
+  chat_workers: number
+  hub: { chats: number; speech: number; rooms: number; dropped: number; batches: number }
+  speech: { engine?: string; responsive?: boolean; workers?: number }
+  profile: { action: string; message: string }
+  error?: string
+}
+
+export const engineApi = {
+  status: () => getJson<EngineStatus & { ok: boolean }>('/api/engine'),
+}

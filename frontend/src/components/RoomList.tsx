@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronsLeft, ChevronsRight, Plus, RefreshCw } from 'lucide-react'
+import { ChevronsLeft, ChevronsRight, Loader2, Plus, RefreshCw, X } from 'lucide-react'
 import type { Room } from '../mocks/feed'
 
 interface Props {
@@ -9,12 +9,49 @@ interface Props {
   onToggle: (id: string) => void
   collapsed: boolean
   onToggleCollapse: () => void
+  /** 添加直播间：成功返回 null，失败返回错误文案 */
+  onAdd?: (url: string, name: string) => Promise<string | null>
+  onRefresh?: () => void
 }
 
-export default function RoomList({ rooms, activeId, onSelect, onToggle, collapsed, onToggleCollapse }: Props) {
+export default function RoomList({
+  rooms,
+  activeId,
+  onSelect,
+  onToggle,
+  collapsed,
+  onToggleCollapse,
+  onAdd,
+  onRefresh,
+}: Props) {
   const [query, setQuery] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [url, setUrl] = useState('')
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
   const shown = rooms.filter((r) => !query || r.name.toLowerCase().includes(query.toLowerCase()))
   const liveCount = rooms.filter((r) => r.live).length
+
+  const submit = async () => {
+    if (!onAdd) return
+    const value = url.trim()
+    if (!value) {
+      setError('请粘贴抖音直播间链接')
+      return
+    }
+    setBusy(true)
+    setError('')
+    const message = await onAdd(value, name.trim())
+    setBusy(false)
+    if (message) {
+      setError(message)
+      return
+    }
+    setAdding(false)
+    setUrl('')
+    setName('')
+  }
 
   if (collapsed) {
     return (
@@ -60,7 +97,12 @@ export default function RoomList({ rooms, activeId, onSelect, onToggle, collapse
           </span>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <button type="button" className="titlebar-btn h-6 w-6" title="刷新全部">
+          <button
+            type="button"
+            className="titlebar-btn h-6 w-6"
+            title="刷新全部（重新读取房间列表）"
+            onClick={onRefresh}
+          >
             <RefreshCw size={12} strokeWidth={1.6} />
           </button>
           <button type="button" className="titlebar-btn h-6 w-6" title="收起列表" onClick={onToggleCollapse}>
@@ -81,11 +123,64 @@ export default function RoomList({ rooms, activeId, onSelect, onToggle, collapse
             type="button"
             className="inline-flex h-6 shrink-0 items-center gap-1 rounded-sm border border-line px-1.5 text-2xs text-ink-secondary transition-colors hover:border-line-strong hover:text-ink"
             title="添加直播间"
+            onClick={() => {
+              setAdding(true)
+              setError('')
+            }}
           >
             <Plus size={11} strokeWidth={2} />
           </button>
         </div>
       </div>
+
+      {/* 添加直播间：粘贴 live.douyin.com 链接即可，不需要登录态导出 */}
+      {adding && (
+        <div className="mx-2.5 mb-1.5 rounded-sm border border-line bg-elevated p-2">
+          <div className="mb-1.5 flex items-center gap-1">
+            <span className="text-2xs font-medium text-ink">添加直播间</span>
+            <button
+              type="button"
+              onClick={() => setAdding(false)}
+              className="ml-auto inline-flex h-4 w-4 items-center justify-center rounded-sm text-ink-muted hover:text-ink"
+              aria-label="关闭"
+            >
+              <X size={11} strokeWidth={2} />
+            </button>
+          </div>
+          <input
+            autoFocus
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void submit()
+            }}
+            placeholder="https://live.douyin.com/123456789"
+            className="h-6 w-full rounded-sm border border-line bg-subtle px-2 text-2xs text-ink outline-none placeholder:text-ink-muted focus:border-line-strong"
+          />
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void submit()
+            }}
+            placeholder="备注名（可留空，自动取主播昵称）"
+            className="mt-1.5 h-6 w-full rounded-sm border border-line bg-subtle px-2 text-2xs text-ink outline-none placeholder:text-ink-muted focus:border-line-strong"
+          />
+          {error && <div className="mt-1.5 text-[10px] leading-snug text-warn">{error}</div>}
+          <div className="mt-1.5 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={busy}
+              className="inline-flex h-6 items-center gap-1 rounded-sm border border-line-strong bg-subtle px-2 text-2xs text-ink transition-colors hover:bg-white/[0.06] disabled:opacity-60"
+            >
+              {busy && <Loader2 size={10} strokeWidth={2} className="animate-spin" />}
+              添加并开始监控
+            </button>
+            <span className="text-[10px] leading-snug text-ink-muted">首次采集约 20–40 秒</span>
+          </div>
+        </div>
+      )}
 
       <div className="scroll-soft min-h-0 flex-1 overflow-y-auto pb-1">
         {shown.map((room) => {
@@ -140,7 +235,17 @@ export default function RoomList({ rooms, activeId, onSelect, onToggle, collapse
           )
         })}
         {shown.length === 0 && (
-          <div className="px-3 py-10 text-center text-xs text-ink-muted">没有匹配的账号</div>
+          <div className="px-3 py-10 text-center text-xs leading-relaxed text-ink-muted">
+            {rooms.length === 0 ? (
+              <>
+                还没有直播间
+                <br />
+                <span className="text-[10.5px]">点右上角 + 粘贴抖音直播间链接</span>
+              </>
+            ) : (
+              '没有匹配的账号'
+            )}
+          </div>
         )}
       </div>
     </aside>

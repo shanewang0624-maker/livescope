@@ -29,6 +29,8 @@ if str(BACKEND_DIR) not in sys.path:
 import license as license_mod  # noqa: E402
 import paths as paths_mod  # noqa: E402
 import updater as updater_mod  # noqa: E402
+import hub  # noqa: E402
+import engine_host  # noqa: E402
 
 APP_NAME = "观播台 · LiveScope"
 DEFAULT_HOST = "127.0.0.1"
@@ -205,6 +207,7 @@ async def api_health(request: web.Request) -> web.Response:
             "legacy_paths": ctx["legacy"].paths,
             "legacy_details": ctx["legacy"].details,
             "desktop": ctx["desktop"],
+            "engine": {**ctx["host"].status(), "error": ctx.get("engine_error", "")},
         }
     )
 
@@ -342,6 +345,161 @@ async def api_mock_stream(request: web.Request) -> web.StreamResponse:
     return response
 
 
+# ── 真实引擎：房间 / 事件流 ────────────────────────────────────────────
+def _host(request: web.Request) -> engine_host.EngineHost:
+    return request.app["ctx"]["host"]
+
+
+async def api_stream(request: web.Request) -> web.StreamResponse:
+    """真实事件流（SSE）。形状与 /api/mock/stream 完全一致，前端只换 URL。
+
+    - 参数 room=<rid>：订阅该房间；不带则只推心跳（用于探活）
+    - 连接建立后先补一帧「房间状态 + 小黄车 + 最近 80 条弹幕」，切换直播间不空白
+    - 200ms 合批由 hub 侧完成，这里只负责把批次写出去
+    """
+    rid = (request.query.get("room") or "").strip()
+    response = web.StreamResponse(
+        headers={
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+    )
+    await response.prepare(request)
+    host = _host(request)
+
+    def send(payload: dict) -> bytes:
+        return f"data: {json.dumps({'type': 'batch', 'payload': payload}, ensure_ascii=False)}\n\n".encode("utf-8")
+
+    queue = None
+    try:
+        await response.write(b": connected\n\n")
+        if rid:
+            primed: dict = {}
+            cached = hub.hub.last(rid)
+            if cached.get("room"):
+                primed["room"] = cached["room"]
+            if cached.get("products"):
+                primed["products"] = cached["products"]
+            history = host.recent_chats(rid, 80)
+            if history:
+                primed["chats"] = history
+            if primed:
+                await response.write(send(primed))
+            queue = hub.hub.subscribe(rid)
+
+        while True:
+            if queue is None:
+                await asyncio.sleep(15)
+                await response.write(b": ping\n\n")
+                continue
+            try:
+                payload = await asyncio.wait_for(queue.get(), timeout=15)
+            except asyncio.TimeoutError:
+                await response.write(b": ping\n\n")  # 保活，顺便让浏览器知道连接还在
+                continue
+            await response.write(send(payload))
+    except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
+        pass
+    finally:
+        if queue is not None:
+            hub.hub.unsubscribe(rid, queue)
+        try:
+            await response.write_eof()
+        except (ConnectionResetError, RuntimeError):
+            pass
+    return response
+
+
+async def api_rooms(request: web.Request) -> web.Response:
+    """GET 房间列表；POST 添加房间（body: {"url": "...", "name": "可选"}）。"""
+    host = _host(request)
+    if request.method == "GET":
+        return web.json_response({"ok": True, "rooms": host.rooms()})
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "请求体不是合法 JSON"}, status=400)
+    url = str(body.get("url") or "").strip()
+    name = str(body.get("name") or "").strip()
+    if not url:
+        return web.json_response({"ok": False, "error": "直播间链接不能为空"}, status=400)
+    try:
+        room = host.add_room(url, name)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("添加直播间失败")
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+    return web.json_response({"ok": True, "room": room})
+
+
+async def api_room(request: web.Request) -> web.Response:
+    """单房间：GET 详情 / DELETE 删除。"""
+    host = _host(request)
+    rid = request.match_info["rid"]
+    if request.method == "DELETE":
+        try:
+            host.delete_room(rid)
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+        return web.json_response({"ok": True})
+    room = host.room(rid)
+    if not room:
+        return web.json_response({"ok": False, "error": "直播间不存在"}, status=404)
+    return web.json_response({"ok": True, "room": room})
+
+
+async def api_room_monitor(request: web.Request) -> web.Response:
+    """开/停监控。body: {"enabled": true|false}"""
+    rid = request.match_info["rid"]
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "请求体不是合法 JSON"}, status=400)
+    enabled = bool(body.get("enabled"))
+    try:
+        room = _host(request).set_monitored(rid, enabled)
+    except KeyError:
+        return web.json_response({"ok": False, "error": "直播间不存在"}, status=404)
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("切换监控失败")
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+    return web.json_response({"ok": True, "room": room})
+
+
+async def api_room_open(request: web.Request) -> web.Response:
+    """打开直播间：拉起可见浏览器并导航到该房间页（人工登录/过验证入口）。"""
+    rid = request.match_info["rid"]
+    try:
+        result = await _host(request).open_room(rid)
+    except KeyError:
+        return web.json_response({"ok": False, "error": "直播间不存在"}, status=404)
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("打开直播间失败")
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+    return web.json_response(result)
+
+
+async def api_room_chat(request: web.Request) -> web.Response:
+    """历史弹幕（切房间时垫列表用）。"""
+    rid = request.match_info["rid"]
+    try:
+        limit = int(request.query.get("limit", 200))
+    except ValueError:
+        limit = 200
+    return web.json_response({"ok": True, "chats": _host(request).recent_chats(rid, limit)})
+
+
+async def api_engine(request: web.Request) -> web.Response:
+    """引擎自检：谁在跑、跑得怎么样、模型指向哪里。"""
+    return web.json_response({"ok": True, **_host(request).status()})
+
+
 async def api_window(request: web.Request) -> web.Response:
     """窗口控制（最小化 / 最大化切换 / 关闭 / 状态）。
 
@@ -440,6 +598,7 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
         )
 
     app = web.Application(middlewares=[security_headers])
+    host = engine_host.EngineHost(data_paths)
     app["ctx"] = {
         "paths": data_paths,
         "legacy": legacy,
@@ -448,7 +607,26 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
         "update_repo": source,
         "manifest": None,
         "update_check": None,
+        "host": host,
+        "engine_error": "",
     }
+
+    async def _startup(application: web.Application) -> None:
+        # 引擎起不来也必须让前端能打开（否则用户只看到空白窗口，无从排查）
+        try:
+            await application["ctx"]["host"].start()
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("引擎启动失败")
+            application["ctx"]["engine_error"] = f"{type(exc).__name__}: {exc}"
+
+    async def _cleanup(application: web.Application) -> None:
+        try:
+            await application["ctx"]["host"].stop()
+        except Exception:  # noqa: BLE001
+            LOG.exception("引擎关闭异常")
+
+    app.on_startup.append(_startup)
+    app.on_cleanup.append(_cleanup)
 
     app.router.add_get("/api/health", api_health)
     app.router.add_get("/api/license/status", api_license_status)
@@ -458,6 +636,16 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
     app.router.add_get("/api/update/progress", api_update_progress)
     app.router.add_post("/api/update/apply", api_update_apply)
     app.router.add_get("/api/mock/stream", api_mock_stream)
+    # 真实数据流（Phase 3.1）
+    app.router.add_get("/api/stream", api_stream)
+    app.router.add_get("/api/engine", api_engine)
+    app.router.add_get("/api/rooms", api_rooms)
+    app.router.add_post("/api/rooms", api_rooms)
+    app.router.add_post("/api/rooms/{rid}/monitor", api_room_monitor)
+    app.router.add_post("/api/rooms/{rid}/open", api_room_open)
+    app.router.add_get("/api/rooms/{rid}/chat", api_room_chat)
+    app.router.add_get("/api/rooms/{rid}", api_room)
+    app.router.add_delete("/api/rooms/{rid}", api_room)
     # fit 必须先于 {action} 注册，否则会被通配路由吃掉
     app.router.add_post("/api/window/fit", api_window_fit)
     app.router.add_get("/api/window/{action}", api_window)

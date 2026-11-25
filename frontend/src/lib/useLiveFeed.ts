@@ -1,16 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
-import { makeChat, makeSpeech, type ChatMessage, type SpeechLine } from '../mocks/feed'
+import { makeChat, makeSpeech, type ChatMessage, type Product, type SpeechLine } from '../mocks/feed'
+
+export interface RoomLive {
+  id: string
+  name: string
+  title: string
+  live: boolean
+  online: number
+  monitored: boolean
+  status: string
+  avatar?: string
+  started_at?: string
+}
 
 interface Feed {
   chats: ChatMessage[]
   speech: SpeechLine[]
+  products: Product[] | null
+  room: RoomLive | null
   connected: boolean
 }
 
 export interface FeedOptions {
-  /** 弹幕速率（条/秒），压测用 50 */
+  /** 订阅哪个直播间；为空则退化为压测流（Phase 0 的 /api/mock/stream） */
+  roomId?: string
+  /** 强制走压测流（设置页「压测」开关用） */
+  mock?: boolean
+  /** 压测弹幕速率（条/秒） */
   rate?: number
-  /** 每多少条弹幕插一段话术，0 = 不说话术 */
+  /** 压测时每多少条弹幕插一段话术，0 = 不说话术 */
   speechEvery?: number
 }
 
@@ -18,26 +36,39 @@ const MAX_CHAT = 4000
 const MAX_SPEECH = 800
 
 /**
- * 实时流：优先连后端 SSE（/api/mock/stream），连不上则退化为本地定时器。
- * 两条路径对组件暴露的契约完全一致，Phase 1 换真实引擎时组件不用改。
+ * 实时流：真实引擎走 `/api/stream?room=<rid>`，压测走 `/api/mock/stream`。
+ *
+ * 两条路径对组件暴露的契约完全一致（`type: "batch"` 的 payload），
+ * 因此 DanmakuPanel / SpeechPanel / ProductPanel 不需要知道数据来源。
  *
  * 性能底线：弹幕高频到达时不做「一条一个 setState」，
  * 统一进缓冲队列，由 rAF 每帧合并刷一次。
  */
-export function useLiveFeed({ rate = 25, speechEvery = 40 }: FeedOptions = {}): Feed {
+export function useLiveFeed({ roomId, mock = false, rate = 25, speechEvery = 40 }: FeedOptions = {}): Feed {
   const [chats, setChats] = useState<ChatMessage[]>([])
   const [speech, setSpeech] = useState<SpeechLine[]>([])
+  const [products, setProducts] = useState<Product[] | null>(null)
+  const [room, setRoom] = useState<RoomLive | null>(null)
   const [connected, setConnected] = useState(false)
 
   const chatBuf = useRef<ChatMessage[]>([])
   const speechBuf = useRef<SpeechLine[]>([])
   const rafRef = useRef<number | null>(null)
 
+  const useMock = mock || !roomId
+
   useEffect(() => {
     let alive = true
     let es: EventSource | null = null
     let localTimer: number | null = null
     let guardTimer: number | null = null
+
+    // 切房间：先清空，避免上一间的弹幕残留在新房间里
+    setChats([])
+    setSpeech([])
+    setProducts(null)
+    chatBuf.current = []
+    speechBuf.current = []
 
     const flush = () => {
       rafRef.current = null
@@ -72,10 +103,10 @@ export function useLiveFeed({ rate = 25, speechEvery = 40 }: FeedOptions = {}): 
     // ── 1. 先试 SSE ──
     let fellBack = false
     const startLocal = () => {
-      if (fellBack || !alive) return
+      // 真实房间连不上时不做假数据：宁可空着，也不让用户以为在监控
+      if (fellBack || !alive || !useMock) return
       fellBack = true
       setConnected(false)
-      // 本地兜底：按 rate 折算成每 tick 的条数
       const tickMs = 100
       const burst = Math.max(1, Math.round((rate * tickMs) / 1000))
       localTimer = window.setInterval(() => {
@@ -86,7 +117,9 @@ export function useLiveFeed({ rate = 25, speechEvery = 40 }: FeedOptions = {}): 
     }
 
     try {
-      const url = `/api/mock/stream?rate=${rate}&speech=${speechEvery}`
+      const url = useMock
+        ? `/api/mock/stream?rate=${rate}&speech=${speechEvery}`
+        : `/api/stream?room=${encodeURIComponent(roomId!)}`
       es = new EventSource(url)
       es.onopen = () => {
         if (alive) setConnected(true)
@@ -96,13 +129,24 @@ export function useLiveFeed({ rate = 25, speechEvery = 40 }: FeedOptions = {}): 
           const data = JSON.parse(ev.data) as
             | { type: 'chat'; payload: ChatMessage }
             | { type: 'speech'; payload: SpeechLine }
-            | { type: 'batch'; payload: { chats?: ChatMessage[]; speech?: SpeechLine[] } }
+            | {
+                type: 'batch'
+                payload: {
+                  chats?: ChatMessage[]
+                  speech?: SpeechLine[]
+                  products?: Product[]
+                  room?: RoomLive
+                }
+              }
 
           if (data.type === 'chat') push(data.payload, 'chat')
           else if (data.type === 'speech') push(data.payload, 'speech')
           else if (data.type === 'batch') {
-            data.payload.chats?.forEach((c) => push(c, 'chat'))
-            data.payload.speech?.forEach((s) => push(s, 'speech'))
+            const p = data.payload
+            p.chats?.forEach((c) => push(c, 'chat'))
+            p.speech?.forEach((s) => push(s, 'speech'))
+            if (p.products) setProducts(p.products)
+            if (p.room) setRoom(p.room)
           }
         } catch {
           /* 单条解析失败不影响流 */
@@ -111,10 +155,14 @@ export function useLiveFeed({ rate = 25, speechEvery = 40 }: FeedOptions = {}): 
       es.onerror = () => {
         es?.close()
         es = null
+        setConnected(false)
         startLocal()
       }
       guardTimer = window.setTimeout(() => {
-        if (alive && es && es.readyState !== EventSource.OPEN) startLocal()
+        if (alive && es && es.readyState !== EventSource.OPEN) {
+          setConnected(false)
+          startLocal()
+        }
       }, 3000)
     } catch {
       startLocal()
@@ -126,8 +174,9 @@ export function useLiveFeed({ rate = 25, speechEvery = 40 }: FeedOptions = {}): 
       if (localTimer) window.clearInterval(localTimer)
       if (guardTimer) window.clearTimeout(guardTimer)
       if (rafRef.current) cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
     }
-  }, [rate, speechEvery])
+  }, [roomId, useMock, rate, speechEvery])
 
-  return { chats, speech, connected }
+  return { chats, speech, products, room, connected }
 }

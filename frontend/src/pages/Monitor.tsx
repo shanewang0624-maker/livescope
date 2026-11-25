@@ -1,22 +1,41 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
-import { Activity, ExternalLink, Radio } from 'lucide-react'
+import { Activity, ExternalLink, Loader2, Radio } from 'lucide-react'
 import SpeechPanel from '../components/SpeechPanel'
 import ProductPanel from '../components/ProductPanel'
 import DanmakuPanel from '../components/DanmakuPanel'
 import { useLiveFeed } from '../lib/useLiveFeed'
+import { roomsApi, type RoomDTO } from '../lib/api'
 import type { Room } from '../mocks/feed'
 
 const DEFAULT_LAYOUT = [40, 30, 30]
 const STRESS_RATE = 50
 const STRESS_SECONDS = 30
 
-export default function Monitor({ room }: { room: Room }) {
+interface Props {
+  room: RoomDTO
+  onRoomPatched?: (room: RoomDTO) => void
+}
+
+export default function Monitor({ room, onRoomPatched }: Props) {
   const [stressLeft, setStressLeft] = useState(0)
-  const { chats, speech, connected } = useLiveFeed({
-    rate: stressLeft > 0 ? STRESS_RATE : 25,
-    speechEvery: stressLeft > 0 ? 0 : 40,
+  const [opening, setOpening] = useState(false)
+  const [notice, setNotice] = useState('')
+  const stress = stressLeft > 0
+
+  const { chats, speech, products, room: liveRoom, connected } = useLiveFeed({
+    roomId: room.id,
+    mock: stress,
+    rate: stress ? STRESS_RATE : 25,
+    speechEvery: stress ? 0 : 40,
   })
+
+  // 直播状态以推送为准，推送还没来就用列表里的最后一次观测
+  const live = liveRoom ? liveRoom.live : room.live
+  const online = liveRoom ? liveRoom.online : room.online
+  const title = liveRoom?.title || room.title
+  const name = liveRoom?.name || room.name
+  const status = liveRoom?.status || room.status
 
   const p1 = useRef<ImperativePanelHandle>(null)
   const p2 = useRef<ImperativePanelHandle>(null)
@@ -35,38 +54,79 @@ export default function Monitor({ room }: { room: Room }) {
     return () => window.clearTimeout(t)
   }, [stressLeft])
 
+  // 提示条 4 秒自动消失
+  useEffect(() => {
+    if (!notice) return
+    const t = window.setTimeout(() => setNotice(''), 4000)
+    return () => window.clearTimeout(t)
+  }, [notice])
+
+  const openRoom = useCallback(async () => {
+    setOpening(true)
+    setNotice('')
+    try {
+      const res = await roomsApi.open(room.id)
+      setNotice(res.message || (res.navigated ? '已在浏览器中打开直播间' : '已打开抖音浏览器'))
+      if (res.ok && onRoomPatched) onRoomPatched(room)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '打开直播间失败')
+    } finally {
+      setOpening(false)
+    }
+  }, [room, onRoomPatched])
+
+  const statusText =
+    status === 'live' ? '直播中' : status === 'offline' ? '未开播' : status === 'blocked' ? '需人工验证' : status === 'error' ? '采集异常' : '检测中'
+  const statusColor =
+    status === 'live'
+      ? 'var(--state-live)'
+      : status === 'blocked' || status === 'error'
+        ? 'var(--state-warn)'
+        : 'var(--text-muted)'
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-2.5">
       {/* 房间头部 */}
       <section className="panel shrink-0">
         <div className="flex items-center gap-2.5 px-3.5 py-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-subtle text-[11px] font-semibold text-ink">
-            {room.name.slice(0, 1)}
-          </span>
+          {room.avatar ? (
+            <img
+              src={room.avatar}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="h-7 w-7 shrink-0 rounded-full border border-line object-cover"
+            />
+          ) : (
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line bg-subtle text-[11px] font-semibold text-ink">
+              {name.slice(0, 1)}
+            </span>
+          )}
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="truncate text-[13px] font-semibold text-ink">{room.name}</h1>
-              <span
-                className="state-dot shrink-0 text-2xs"
-                style={{ color: room.live ? 'var(--state-live)' : 'var(--text-muted)' }}
-              >
-                {room.live ? '直播中' : '未开播'}
+              <h1 className="truncate text-[13px] font-semibold text-ink">{name}</h1>
+              <span className="state-dot shrink-0 text-2xs" style={{ color: statusColor }}>
+                {statusText}
               </span>
             </div>
             <div className="mt-0.5 flex items-center gap-2 text-2xs text-ink-muted">
-              <span className="truncate">{room.title}</span>
-              {room.live && <span className="tnum shrink-0">· {room.online.toLocaleString()} 人在线</span>}
+              <span className="truncate">{title || '—'}</span>
+              {live && <span className="tnum shrink-0">· {online.toLocaleString()} 人在线</span>}
             </div>
           </div>
 
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {notice && (
+              <span className="max-w-[320px] truncate rounded-sm border border-line px-2 py-1 text-2xs text-ink-secondary">
+                {notice}
+              </span>
+            )}
             <span className="inline-flex h-6 items-center gap-1.5 rounded-sm border border-line px-2 text-2xs text-ink-secondary">
               <Radio
                 size={11}
                 strokeWidth={1.6}
                 style={{ color: connected ? 'var(--state-live)' : 'var(--state-warn)' }}
               />
-              {connected ? 'SSE 已连接' : '本地兜底'}
+              {connected ? '实时流已连接' : stress ? '压测流' : '连接中'}
             </span>
             <button
               type="button"
@@ -74,36 +134,35 @@ export default function Monitor({ room }: { room: Room }) {
               title={`以 ${STRESS_RATE} 条/秒推送 ${STRESS_SECONDS} 秒，验证虚拟列表与吸底`}
               className="inline-flex h-6 items-center gap-1 rounded-sm border px-2 text-2xs transition-colors"
               style={
-                stressLeft > 0
+                stress
                   ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'rgba(77,163,255,.10)' }
                   : { borderColor: 'var(--border-default)', color: 'var(--text-secondary)' }
               }
             >
               <Activity size={11} strokeWidth={1.7} />
-              <span className="tnum">{stressLeft > 0 ? `压测 ${stressLeft}s` : `压测 ${STRESS_RATE}/s`}</span>
+              <span className="tnum">{stress ? `压测 ${stressLeft}s` : `压测 ${STRESS_RATE}/s`}</span>
             </button>
             <button
               type="button"
-              className="inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-subtle px-2 text-2xs text-ink-secondary transition-colors hover:border-line-strong hover:text-ink"
+              onClick={openRoom}
+              disabled={opening}
+              className="inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-subtle px-2 text-2xs text-ink-secondary transition-colors hover:border-line-strong hover:text-ink disabled:opacity-60"
             >
-              <ExternalLink size={11} strokeWidth={1.6} /> 打开直播间
+              {opening ? <Loader2 size={11} strokeWidth={1.6} className="animate-spin" /> : <ExternalLink size={11} strokeWidth={1.6} />}
+              打开直播间
             </button>
           </div>
         </div>
       </section>
 
       {/* 三栏 4 : 3 : 3 */}
-      <PanelGroup
-        direction="horizontal"
-        autoSaveId="livescope-main-columns"
-        className="min-h-0 flex-1"
-      >
+      <PanelGroup direction="horizontal" autoSaveId="livescope-main-columns" className="min-h-0 flex-1">
         <Panel ref={p1} defaultSize={DEFAULT_LAYOUT[0]} minSize={26} className="min-w-0">
           <SpeechPanel lines={speech} />
         </Panel>
         <ResizeBar onReset={resetLayout} />
         <Panel ref={p2} defaultSize={DEFAULT_LAYOUT[1]} minSize={20} className="min-w-0">
-          <ProductPanel />
+          <ProductPanel products={products} live={live} updatedAt={products ? Date.now() : undefined} />
         </Panel>
         <ResizeBar onReset={resetLayout} />
         <Panel ref={p3} defaultSize={DEFAULT_LAYOUT[2]} minSize={20} className="min-w-0">
@@ -146,3 +205,9 @@ function ResizeBar({ onReset }: { onReset: () => void }) {
     </PanelResizeHandle>
   )
 }
+
+/**
+ * RoomList 用的 `Room` 与后端 DTO 结构兼容（只多不少），
+ * 这里显式导出一次类型桥，避免两套类型各自漂移。
+ */
+export type RoomLike = Room
