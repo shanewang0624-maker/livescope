@@ -32,7 +32,10 @@ import aiohttp
 LOG = logging.getLogger("livescope.update")
 
 MANIFEST_NAME = "manifest.json"
-CHECK_TIMEOUT = 5
+# 5 秒在实测中不够：GitHub 会 302 跳到 release-assets CDN，国内链路常在 2–6 秒之间，
+# 超时会让检查静默失败（表现为「没有新版本」）。给足 12 秒并允许重试一次。
+CHECK_TIMEOUT = 12
+CHECK_ATTEMPTS = 2
 DOWNLOAD_TIMEOUT = 120
 DEFAULT_SHA_CHUNK = 1 << 20
 
@@ -41,7 +44,7 @@ GITHUB_PREFIX = "https://github.com/"
 
 # 公开发布仓库（只托管 Release 压缩包与 manifest.json，源码不进该库）。
 # 可被环境变量 LIVESCOPE_RELEASE_REPO 或 config.json 的 release_repo 覆盖。
-DEFAULT_RELEASE_REPO = "SHANE/livescope-releases"
+DEFAULT_RELEASE_REPO = "shanewang0624-maker/livescope-releases"
 
 
 def release_repo() -> str:
@@ -196,14 +199,25 @@ async def fetch_manifest(base_url: str, *, timeout: int = CHECK_TIMEOUT) -> Mani
 async def check_update(source: str, current_version: str) -> UpdateCheck:
     """任何异常都降级为「无更新 + error 描述」，绝不抛出。"""
     configure(source)
-    try:
-        manifest = await fetch_manifest(source)
-    except Exception as exc:  # noqa: BLE001 — 更新检查不允许影响主流程
-        return UpdateCheck(False, False, current_version, current_version, error=str(exc))
-
-    newer = is_newer(manifest.version, current_version)
-    forced = newer and is_newer(manifest.min_required_version, current_version)
-    return UpdateCheck(newer, forced, current_version, manifest.version, manifest)
+    last_exc: Exception | None = None
+    for attempt in range(1, CHECK_ATTEMPTS + 1):
+        try:
+            manifest = await fetch_manifest(source)
+        except Exception as exc:  # noqa: BLE001 — 更新检查不允许影响主流程
+            last_exc = exc
+            # 超时类异常 str() 为空，必须兜一个可读描述，否则前端只看到「无更新」
+            LOG.warning("更新检查第 %d/%d 次失败：%s", attempt, CHECK_ATTEMPTS,
+                        str(exc) or type(exc).__name__)
+            if attempt < CHECK_ATTEMPTS:
+                await asyncio.sleep(1.5)
+                continue
+            detail = str(exc) or f"{type(exc).__name__}（检查更新超时，请稍后重试）"
+            return UpdateCheck(False, False, current_version, current_version, error=detail)
+        newer = is_newer(manifest.version, current_version)
+        forced = newer and is_newer(manifest.min_required_version, current_version)
+        return UpdateCheck(newer, forced, current_version, manifest.version, manifest)
+    detail = str(last_exc) if last_exc else "未知错误"
+    return UpdateCheck(False, False, current_version, current_version, error=detail)
 
 
 # ── 下载状态（单例，供前端轮询） ──────────────────────────────────────

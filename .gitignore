@@ -33,3 +33,6 @@ dist_release/
 .idea/
 .DS_Store
 Thumbs.db
+.gh_token
+gh_login.log
+gh_login2.log

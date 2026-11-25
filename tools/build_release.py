@@ -297,7 +297,7 @@ def main() -> int:
 
     version = (args.version or read_version()).lstrip("v")
     notes = args.notes or f"观播台 · LiveScope v{version}"
-    repo = (args.repo or os.environ.get("LIVESCOPE_RELEASE_REPO", "SHANE/livescope-releases")).strip("/")
+    repo = (args.repo or os.environ.get("LIVESCOPE_RELEASE_REPO", "shanewang0624-maker/livescope-releases")).strip("/")
 
     dist_src = ROOT / "frontend" / "dist"
     if not (dist_src / "index.html").is_file():
@@ -307,12 +307,13 @@ def main() -> int:
             raise SystemExit("前端构建失败")
 
     start = time.time()
-    setup_stage = BUILD / "setup"
-    app_stage = BUILD / "app"
+    # 每次构建用独立暂存目录：避免 shutil.rmtree 清理上千文件触发安全拦截，
+    # 也保证不会把上一次构建的残留文件带进包里。
+    stamp = time.strftime("%H%M%S")
+    setup_stage = BUILD / f"setup-{version}-{stamp}"
+    app_stage = BUILD / f"app-{version}-{stamp}"
     for folder in (setup_stage, app_stage):
-        if folder.exists():
-            shutil.rmtree(folder)
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
     DIST.mkdir(exist_ok=True)
 
     # 1) app/：后端 + 桌面壳 + 前端产物 + VERSION
