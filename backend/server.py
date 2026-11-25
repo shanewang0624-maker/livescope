@@ -495,6 +495,16 @@ async def api_room_chat(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "chats": _host(request).recent_chats(rid, limit)})
 
 
+async def api_profile_bootstrap(request: web.Request) -> web.Response:
+    """重新尝试复制旧版登录态（前端/运维手动触发，无需重启软件）。"""
+    try:
+        result = await _host(request).rebootstrap_profile(force=True)
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("登录态复制失败")
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+    return web.json_response({"ok": result.get("action") in {"copied", "kept"}, **result})
+
+
 async def api_engine(request: web.Request) -> web.Response:
     """引擎自检：谁在跑、跑得怎么样、模型指向哪里。"""
     return web.json_response({"ok": True, **_host(request).status()})
@@ -639,6 +649,7 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
     # 真实数据流（Phase 3.1）
     app.router.add_get("/api/stream", api_stream)
     app.router.add_get("/api/engine", api_engine)
+    app.router.add_post("/api/profile/bootstrap", api_profile_bootstrap)
     app.router.add_get("/api/rooms", api_rooms)
     app.router.add_post("/api/rooms", api_rooms)
     app.router.add_post("/api/rooms/{rid}/monitor", api_room_monitor)

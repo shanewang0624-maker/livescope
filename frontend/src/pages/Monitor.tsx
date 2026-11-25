@@ -155,6 +155,47 @@ export default function Monitor({ room, onRoomPatched }: Props) {
         </div>
       </section>
 
+      {/* 需要人工介入时的提示条：抖音验证 / 采集异常 */}
+      {(status === 'blocked' || status === 'error') && (
+        <section className="shrink-0">
+          <div className="status-strip !py-1">
+            <span className="state-dot shrink-0" style={{ color: 'var(--state-warn)' }}>
+              {status === 'blocked' ? '需人工验证' : '采集异常'}
+            </span>
+            <span className="min-w-0 truncate text-ink-secondary">
+              {status === 'blocked'
+                ? '抖音要求完成安全验证：点「打开浏览器」在弹出的窗口里拖滑块或扫码，完成后无需其它操作'
+                : room.error || '采集暂时失败，稍后自动重试'}
+            </span>
+            <button
+              type="button"
+              onClick={openRoom}
+              disabled={opening}
+              className="ml-auto inline-flex h-5 shrink-0 items-center rounded-sm border border-line px-1.5 text-2xs text-ink-secondary transition-colors hover:border-line-strong hover:text-ink disabled:opacity-60"
+            >
+              打开浏览器
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setNotice('正在尝试同步旧版登录态…')
+                try {
+                  const res = await fetch('/api/profile/bootstrap', { method: 'POST' })
+                  const data = (await res.json()) as { ok: boolean; message?: string; error?: string }
+                  setNotice(data.message || data.error || (data.ok ? '登录态已同步' : '登录态同步未完成'))
+                } catch {
+                  setNotice('登录态同步请求失败')
+                }
+              }}
+              className="inline-flex h-5 shrink-0 items-center rounded-sm border border-line px-1.5 text-2xs text-ink-muted transition-colors hover:border-line-strong hover:text-ink"
+              title="旧版里暂停监控并关掉浏览器窗口后，点这里把登录态搬过来"
+            >
+              同步旧版登录态
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* 三栏 4 : 3 : 3 */}
       <PanelGroup direction="horizontal" autoSaveId="livescope-main-columns" className="min-h-0 flex-1">
         <Panel ref={p1} defaultSize={DEFAULT_LAYOUT[0]} minSize={26} className="min-w-0">

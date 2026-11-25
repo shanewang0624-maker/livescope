@@ -259,6 +259,28 @@ class EngineHost:
                 LOG.warning("打开直播间页面失败：%s", type(exc).__name__)
         return {"ok": True, "navigated": navigated, **(result or {})}
 
+    async def rebootstrap_profile(self, force: bool = True) -> dict:
+        """重新尝试复制旧版登录态；成功后让采集器重开浏览器以加载新 Cookies。
+
+        为什么要重开：Playwright 的 persistent context 在启动时把 Cookies 读进内存，
+        往磁盘写新 Cookies 不会自动生效，必须重建 context。
+        """
+        import paths as paths_mod
+
+        report = paths_mod.bootstrap_chrome_profile(self.paths, force=force)
+        self.bootstrap = report.as_dict()
+        reloaded = False
+        if report.action == "copied" and self.collector is not None:
+            ctx = getattr(self.collector, "_context", None)
+            if ctx is not None:
+                try:
+                    await ctx.close()
+                except Exception:  # noqa: BLE001
+                    LOG.exception("关闭采集器浏览器失败")
+                self.collector._context = None
+                reloaded = True
+        return {**self.bootstrap, "reloaded": reloaded}
+
     # ── 首页回填 ─────────────────────────────────────────────
     def recent_chats(self, rid: str, limit: int = 200) -> list[dict]:
         """切房间/刷新时用 DB 里最近 N 条弹幕把列表先垫满。"""
