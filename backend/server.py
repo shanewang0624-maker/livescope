@@ -385,6 +385,9 @@ async def api_stream(request: web.Request) -> web.StreamResponse:
             history = host.recent_chats(rid, 80)
             if history:
                 primed["chats"] = history
+            spoken = host.recent_speech(rid, 12)
+            if spoken:
+                primed["speech"] = spoken
             if primed:
                 await response.write(send(primed))
             queue = hub.hub.subscribe(rid)
@@ -449,7 +452,7 @@ async def api_room(request: web.Request) -> web.Response:
     room = host.room(rid)
     if not room:
         return web.json_response({"ok": False, "error": "直播间不存在"}, status=404)
-    return web.json_response({"ok": True, "room": room})
+    return web.json_response({"ok": True, "room": {**room, "speech_detail": host.speech_status(rid)}})
 
 
 async def api_room_monitor(request: web.Request) -> web.Response:
@@ -481,6 +484,17 @@ async def api_room_open(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": "直播间不存在"}, status=404)
     except Exception as exc:  # noqa: BLE001
         LOG.exception("打开直播间失败")
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+    return web.json_response(result)
+
+
+async def api_room_login_done(request: web.Request) -> web.Response:
+    """用户扫码/拖滑块完成后的收尾：收起窗口、清登录态标记、立刻重采一次。"""
+    rid = request.match_info["rid"]
+    try:
+        result = await _host(request).finish_login(rid)
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("登录收尾失败")
         return web.json_response({"ok": False, "error": str(exc)}, status=500)
     return web.json_response(result)
 
@@ -654,6 +668,7 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
     app.router.add_post("/api/rooms", api_rooms)
     app.router.add_post("/api/rooms/{rid}/monitor", api_room_monitor)
     app.router.add_post("/api/rooms/{rid}/open", api_room_open)
+    app.router.add_post("/api/rooms/{rid}/login/done", api_room_login_done)
     app.router.add_get("/api/rooms/{rid}/chat", api_room_chat)
     app.router.add_get("/api/rooms/{rid}", api_room)
     app.router.add_delete("/api/rooms/{rid}", api_room)

@@ -112,6 +112,19 @@ export interface RoomDTO {
   speech: boolean
   error: string
   last_success: string
+  /** 仅单房间详情（GET /api/rooms/{id}）返回：ASR 采集明细 */
+  speech_detail?: SpeechDetail
+}
+
+/** 音频采集/转写状态。audio_state: recording / error / idle */
+export interface SpeechDetail {
+  audio_state?: string
+  audio_bytes?: number
+  audio_write_age_seconds?: number | null
+  chunk_seconds?: number
+  worker_count?: number
+  error?: string | null
+  counts?: Record<string, number>
 }
 
 export const roomsApi = {
@@ -134,6 +147,11 @@ export const roomsApi = {
       `/api/rooms/${id}/open`,
       { method: 'POST' },
     ),
+  loginDone: (id: string) =>
+    getJson<{ ok: boolean; has_login?: boolean; error?: string }>(`/api/rooms/${id}/login/done`, {
+      method: 'POST',
+    }),
+  detail: (id: string) => getJson<{ ok: boolean; room: RoomDTO }>(`/api/rooms/${id}`),
 }
 
 export interface EngineStatus {

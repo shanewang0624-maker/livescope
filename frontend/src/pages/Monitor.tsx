@@ -5,7 +5,7 @@ import SpeechPanel from '../components/SpeechPanel'
 import ProductPanel from '../components/ProductPanel'
 import DanmakuPanel from '../components/DanmakuPanel'
 import { useLiveFeed } from '../lib/useLiveFeed'
-import { roomsApi, type RoomDTO } from '../lib/api'
+import { roomsApi, type RoomDTO, type SpeechDetail } from '../lib/api'
 import type { Room } from '../mocks/feed'
 
 const DEFAULT_LAYOUT = [40, 30, 30]
@@ -20,7 +20,9 @@ interface Props {
 export default function Monitor({ room, onRoomPatched }: Props) {
   const [stressLeft, setStressLeft] = useState(0)
   const [opening, setOpening] = useState(false)
+  const [loginOpen, setLoginOpen] = useState(false)
   const [notice, setNotice] = useState('')
+  const [audio, setAudio] = useState<SpeechDetail | null>(null)
   const stress = stressLeft > 0
 
   const { chats, speech, products, room: liveRoom, connected } = useLiveFeed({
@@ -61,12 +63,32 @@ export default function Monitor({ room, onRoomPatched }: Props) {
     return () => window.clearTimeout(t)
   }, [notice])
 
+  // 音频采集状态（话术面板右上角指示灯）：录音断了要比「永远识别中」更早暴露
+  useEffect(() => {
+    let alive = true
+    const tick = async () => {
+      try {
+        const res = await roomsApi.detail(room.id)
+        if (alive) setAudio(res.room.speech_detail ?? null)
+      } catch {
+        /* 拉不到就保持上一次状态，不制造噪声 */
+      }
+    }
+    tick()
+    const timer = window.setInterval(tick, 10_000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [room.id])
+
   const openRoom = useCallback(async () => {
     setOpening(true)
     setNotice('')
     try {
       const res = await roomsApi.open(room.id)
       setNotice(res.message || (res.navigated ? '已在浏览器中打开直播间' : '已打开抖音浏览器'))
+      setLoginOpen(true)
       if (res.ok && onRoomPatched) onRoomPatched(room)
     } catch (err) {
       setNotice(err instanceof Error ? err.message : '打开直播间失败')
@@ -169,9 +191,26 @@ export default function Monitor({ room, onRoomPatched }: Props) {
             </span>
             <button
               type="button"
+              onClick={async () => {
+                setNotice('正在收尾…')
+                try {
+                  const res = await roomsApi.loginDone(room.id)
+                  setNotice(res.has_login ? '已拿到登录态，正在重新采集…' : '未检测到抖音登录态，请再确认一次扫码/验证')
+                  if (res.has_login) setLoginOpen(false)
+                } catch {
+                  setNotice('收尾失败，请重试')
+                }
+              }}
+              className="ml-auto inline-flex h-5 shrink-0 items-center rounded-sm border border-line-strong bg-subtle px-1.5 text-2xs text-ink transition-colors hover:bg-white/[0.06]"
+              title="在浏览器里扫完码/拖完滑块后点这里"
+            >
+              {loginOpen ? '我已登录完成' : '登录完成'}
+            </button>
+            <button
+              type="button"
               onClick={openRoom}
               disabled={opening}
-              className="ml-auto inline-flex h-5 shrink-0 items-center rounded-sm border border-line px-1.5 text-2xs text-ink-secondary transition-colors hover:border-line-strong hover:text-ink disabled:opacity-60"
+              className="inline-flex h-5 shrink-0 items-center rounded-sm border border-line px-1.5 text-2xs text-ink-secondary transition-colors hover:border-line-strong hover:text-ink disabled:opacity-60"
             >
               打开浏览器
             </button>
@@ -199,7 +238,7 @@ export default function Monitor({ room, onRoomPatched }: Props) {
       {/* 三栏 4 : 3 : 3 */}
       <PanelGroup direction="horizontal" autoSaveId="livescope-main-columns" className="min-h-0 flex-1">
         <Panel ref={p1} defaultSize={DEFAULT_LAYOUT[0]} minSize={26} className="min-w-0">
-          <SpeechPanel lines={speech} />
+          <SpeechPanel lines={speech} audioState={audio?.audio_state} audioError={audio?.error} />
         </Panel>
         <ResizeBar onReset={resetLayout} />
         <Panel ref={p2} defaultSize={DEFAULT_LAYOUT[1]} minSize={20} className="min-w-0">

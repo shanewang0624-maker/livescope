@@ -22,6 +22,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -41,6 +44,43 @@ QWEN_DIRNAME = "qwen3-asr-1.7b-hf"
 def model_root() -> Path:
     raw = os.environ.get("LIVESCOPE_MODEL_ROOT", "").strip()
     return Path(raw) if raw else DEFAULT_MODEL_ROOT
+
+
+# 录音/转写靠 FFmpeg 直连 http(s) 直播流，必须是带网络的 build。
+# 本机 PATH 里排第一的 ffmpeg 是 --disable-network 的裁剪版，会直接打不开流。
+FFMPEG_CANDIDATES = (
+    Path(r"D:\Tools\ffmpeg"),
+    Path(r"C:\ffmpeg\bin"),
+    Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ffmpeg" / "bin",
+)
+
+
+def _ffmpeg_has_network(exe: Path) -> bool:
+    try:
+        out = subprocess.run([str(exe), "-hide_banner", "-protocols"],
+                             capture_output=True, text=True, timeout=8,
+                             encoding="utf-8", errors="replace").stdout
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(re.search(r"^\s*(https?|tcp)\s*$", out or "", re.MULTILINE))
+
+
+def ensure_ffmpeg() -> str:
+    """确保 `shutil.which("ffmpeg")` 命中的是支持网络的 FFmpeg。
+
+    引擎侧写死的是 `shutil.which("ffmpeg")`，没有覆盖钩子；所以这里在装配层
+    把可用目录顶到 PATH 最前面——这是唯一允许的注入点，不改引擎逻辑。
+    """
+    current = shutil.which("ffmpeg")
+    if current and _ffmpeg_has_network(Path(current)):
+        return current
+    for folder in FFMPEG_CANDIDATES:
+        exe = folder / "ffmpeg.exe"
+        if exe.is_file() and _ffmpeg_has_network(exe):
+            os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
+            return str(exe)
+    LOG.warning("未找到支持网络的 FFmpeg，录音与实时话术将不可用（当前：%s）", current or "无")
+    return current or ""
 
 
 def configure_runtime_env() -> dict:
@@ -78,6 +118,8 @@ def configure_runtime_env() -> dict:
         applied["LIVE_TRANSCRIBE_ENGINE"] = "whisper (qwen 不可用，已回落)"
     # 旧版日志级别：ASR 子进程会往 stderr 打印大量进度
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    # 录音链路：必须命中带网络的 FFmpeg，否则音频流打不开、话术永远不会出现
+    applied["LIVESCOPE_FFMPEG"] = ensure_ffmpeg() or "未找到"
     return applied
 
 
@@ -219,6 +261,27 @@ class EngineHost:
             return None
         return room_view(room, hub.hub.last_rooms.get(rid))
 
+    def recent_speech(self, rid: str, limit: int = 12) -> list[dict]:
+        """刷新/切房间时用 DB 里最近几条已转写话术垫底，避免左栏空一大截。"""
+        if self.store is None:
+            return []
+        rows = self.store.db.execute(
+            "SELECT id,text,captured_at FROM speech_chunks "
+            "WHERE room_id=? AND status IN ('done','silent') AND TRIM(text)<>'' "
+            "ORDER BY id DESC LIMIT ?", (rid, max(1, min(200, limit)))
+        ).fetchall()
+        return [{"id": int(row["id"]), "ts": hub._to_ms(row["captured_at"]),
+                 "text": (row["text"] or "").strip()} for row in reversed(rows)]
+
+    def speech_status(self, rid: str) -> dict:
+        """ASR 采集明细（音频状态/错误/积压），供前端左栏与排障使用。"""
+        if self.speech is None or self.store is None:
+            return {}
+        try:
+            return self.speech.status(rid)
+        except Exception as exc:  # noqa: BLE001
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
     def add_room(self, url: str, name: str = "") -> dict:
         room = self.store.add(url, name)
         return room_view(room)
@@ -280,6 +343,21 @@ class EngineHost:
                 self.collector._context = None
                 reloaded = True
         return {**self.bootstrap, "reloaded": reloaded}
+
+    async def finish_login(self, rid: str | None = None) -> dict:
+        """用户完成扫码/验证后收尾：把窗口收回去、清 _login_active、立刻重采一次。"""
+        try:
+            await self.collector.finish_login()
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("登录收尾失败")
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        try:
+            has_login = await self.collector.has_saved_login()
+        except Exception:  # noqa: BLE001
+            has_login = False
+        if rid and self.monitor is not None:
+            self.monitor.queue(rid, force_avatar=True)
+        return {"ok": True, "has_login": has_login}
 
     # ── 首页回填 ─────────────────────────────────────────────
     def recent_chats(self, rid: str, limit: int = 200) -> list[dict]:
