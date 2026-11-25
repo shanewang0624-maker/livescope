@@ -137,8 +137,11 @@
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
   }
+  /* 三栏表头统一固定高度：否则右侧带图标的栏会高出 4px，
+     视觉上三栏文字基线错位（话术栏曾出现 45 vs 41）。 */
   .panel-head {
-    @apply flex items-center gap-2 px-3 py-2.5;
+    @apply flex items-center gap-2 px-3;
+    height: 41px;
     border-bottom: 1px solid var(--border-subtle);
   }
 

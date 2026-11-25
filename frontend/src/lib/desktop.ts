@@ -107,8 +107,8 @@ const FIT_MARKER = 'livescope-viewport-fit'
 /**
  * 视口校准：把窗口调到 target 指定的 CSS 尺寸。
  *
- * 只在「首次启动」或「显示缩放变了」时才执行，避免用户手动拉伸窗口后
- * 下次启动被强行重置。
+ * 每个会话只校准一次（sessionStorage 打标）：用户手动拉伸窗口后，
+ * 本次会话内不会被二次重置；重新启动则重新对齐到设计基准。
  */
 export async function fitViewport(
   targetW = 1440,
@@ -119,7 +119,7 @@ export async function fitViewport(
   const dpr = Number(window.devicePixelRatio.toFixed(3)) || 1
   if (!force) {
     try {
-      const raw = localStorage.getItem(FIT_MARKER)
+      const raw = window.sessionStorage.getItem(FIT_MARKER)
       if (raw) {
         const prev = JSON.parse(raw) as { dpr?: number; v?: string }
         if (prev.dpr === dpr && prev.v === version) return null
@@ -138,7 +138,7 @@ export async function fitViewport(
     if (!res.ok) return null
     const data = (await res.json()) as FitResult
     try {
-      localStorage.setItem(FIT_MARKER, JSON.stringify({ dpr, v: version }))
+      window.sessionStorage.setItem(FIT_MARKER, JSON.stringify({ dpr, v: version }))
     } catch {
       /* ignore */
     }

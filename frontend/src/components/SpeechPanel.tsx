@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { Virtuoso } from 'react-virtuoso'
 import { Copy, Download } from 'lucide-react'
 import { fmtTime, type SpeechLine } from '../mocks/feed'
@@ -5,7 +6,15 @@ import { useStickyScroll } from '../lib/useStickyScroll'
 import NewItemsPill from './NewItemsPill'
 
 export default function SpeechPanel({ lines }: { lines: SpeechLine[] }) {
-  const sticky = useStickyScroll(lines.length)
+  // 取真实滚动容器；不要用 Virtuoso 的 scrollerRef prop（会顶掉内部滚动引用）
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const [scroller, setScroller] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (scroller) return
+    const node = wrapRef.current?.querySelector('div.scroll-soft') as HTMLElement | null
+    if (node) setScroller(node)
+  }, [scroller, lines.length])
+  const sticky = useStickyScroll(lines.length, scroller)
 
   return (
     <section className="panel flex h-full min-h-0 flex-col overflow-hidden">
@@ -27,7 +36,7 @@ export default function SpeechPanel({ lines }: { lines: SpeechLine[] }) {
         </div>
       </div>
 
-      <div className="relative min-h-0 flex-1">
+      <div ref={wrapRef} className="relative min-h-0 flex-1">
         {lines.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-ink-muted">等待主播开播…</div>
         ) : (
@@ -39,6 +48,7 @@ export default function SpeechPanel({ lines }: { lines: SpeechLine[] }) {
             atBottomThreshold={24}
             increaseViewportBy={{ top: 200, bottom: 400 }}
             className="scroll-soft"
+            components={{ Footer: () => <div className="h-3" /> }}
             itemContent={(_, line) => (
               <div className="flex gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.022]">
                 <time className="tnum w-[38px] shrink-0 pt-[3px] text-[10.5px] leading-none text-ink-muted">

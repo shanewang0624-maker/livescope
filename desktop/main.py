@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import json
 import os
 import socket
 import sys
@@ -51,11 +52,50 @@ FIT_MARGIN_PX = 16
 
 
 def _dpi_scale() -> float:
-    """系统 DPI 缩放比（96dpi = 1.0）。"""
+    """系统 DPI 缩放比（96dpi = 1.0）。
+
+    进程在 webview.start() 之前处于 DPI-unaware 状态，这里通常只拿到 1.0，
+    不足以推算物理像素；真实缩放比以「上次校准缓存的 dpr」或前端上报为准。
+    """
     try:
         return max(ctypes.windll.user32.GetDpiForSystem(), 96) / 96.0
     except Exception:  # noqa: BLE001 — 非 Windows 或老系统
         return 1.0
+
+
+def _state_file() -> Path | None:
+    """窗口校准缓存文件路径（%LOCALAPPDATA%\\LiveScope\\window.json）。"""
+    try:
+        return paths_mod.DataPaths.resolve().root / "window.json"
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _load_cached_dpr() -> float | None:
+    """读上次校准成功的 dpr，用于 create_window 首帧就给对物理尺寸，避免启动闪跳。"""
+    path = _state_file()
+    if not path or not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        dpr = float(data.get("dpr", 0))
+        return dpr if dpr > 0.1 else None
+    except Exception:  # noqa: BLE001 — 文件损坏就当没有
+        return None
+
+
+def _save_cached_dpr(dpr: float) -> None:
+    path = _state_file()
+    if not path:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"dpr": round(dpr, 4), "updated": time.time()}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:  # noqa: BLE001 — 缓存失败不影响主流程
+        pass
 
 
 def _work_area() -> tuple[int, int, int, int]:
@@ -111,8 +151,9 @@ def fit_window(win, target_w: float, target_h: float, dpr: float) -> dict:
         cap_w, cap_h = ww - FIT_MARGIN_PX, wh - FIT_MARGIN_PX
 
     clamped = want_w > cap_w or want_h > cap_h
-    final_w = max(MIN_W_CSS, min(want_w, cap_w))
-    final_h = max(MIN_H_CSS, min(want_h, cap_h))
+    # 注意：MIN_*_CSS 是 CSS px，必须先乘 scale 再和物理像素比较
+    final_w = max(round(MIN_W_CSS * scale), min(want_w, cap_w))
+    final_h = max(round(MIN_H_CSS * scale), min(want_h, cap_h))
 
     sw_restore = 9
     if user32.IsZoomed(hwnd):
@@ -122,9 +163,30 @@ def fit_window(win, target_w: float, target_h: float, dpr: float) -> dict:
     swp_nozorder, swp_noactivate = 0x0004, 0x0010
     x = wl + max(0, (ww - final_w) // 2)
     y = wt + max(0, (wh - final_h) // 2)
+
+    before = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(before))
+
     ok = user32.SetWindowPos(hwnd, 0, x, y, final_w, final_h, swp_nozorder | swp_noactivate)
-    if not ok:
-        raise RuntimeError(f"SetWindowPos 失败，错误码 {ctypes.GetLastError()}")
+
+    after = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(after))
+    moved = (after.right - after.left, after.bottom - after.top)
+
+    # 兜底：极少数情况下（窗口被 DWM 托管动画中）SetWindowPos 会被吞掉，
+    # 这时改走 pywebview 自己的 Invoke 通道再试一次。
+    if not ok or abs(moved[0] - final_w) > 2 or abs(moved[1] - final_h) > 2:
+        try:
+            win.resize(final_w, final_h)
+            win.move(x, y)
+            time.sleep(0.05)
+            user32.GetWindowRect(hwnd, ctypes.byref(after))
+            moved = (after.right - after.left, after.bottom - after.top)
+        except Exception:  # noqa: BLE001 — 保底路径，失败也继续返回诊断数据
+            pass
+
+    # 记住真实缩放比，下次启动 create_window 直接用，避免首帧 1440x900 物理再被拉大
+    _save_cached_dpr(scale)
 
     return {
         "dpr": round(scale, 4),
@@ -134,6 +196,9 @@ def fit_window(win, target_w: float, target_h: float, dpr: float) -> dict:
         "work_area": [ww, wh],
         "clamped": clamped,
         "origin": [x, y],
+        "hwnd": int(hwnd),
+        "rect_before": [before.right - before.left, before.bottom - before.top],
+        "rect_after": [moved[0], moved[1]],
     }
 
 
@@ -214,7 +279,9 @@ def main() -> int:
         return 4
 
     api = Api()
-    scale = _dpi_scale()
+    # 优先用上次校准缓存的真实缩放比：进程此时还是 DPI-unaware，
+    # _dpi_scale() 只会返回 1.0，直接用会导致首帧弹出 1440x900 物理窗口再被拉大。
+    scale = _load_cached_dpr() or _dpi_scale()
     window = webview.create_window(
         TITLE,
         f"http://{HOST}:{PORT}/",
