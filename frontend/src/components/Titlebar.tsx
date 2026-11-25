@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Minus, Moon, Square, Sun, X, Copy } from 'lucide-react'
 import { desktop } from '../lib/desktop'
+import type { LicenseStatus } from '../lib/api'
 
 export type PageKey = 'monitor' | 'room' | 'history' | 'agent' | 'health' | 'settings'
 
@@ -19,9 +20,31 @@ interface Props {
   serviceOk: boolean
   desktopReady: boolean
   version: string
+  license?: LicenseStatus | null
+  updateSlot?: React.ReactNode
 }
 
-export default function Titlebar({ page, onNavigate, serviceOk, desktopReady, version }: Props) {
+/** 授权状态文案：Pro · 剩余 365 天 / 永久授权 / 开发模式 */
+function licenseLabel(status?: LicenseStatus | null): { text: string; color: string } | null {
+  if (!status) return null
+  if (status.dev_mode) return { text: 'DEV', color: 'var(--state-warn)' }
+  if (!status.valid) return { text: '未授权', color: 'var(--state-error)' }
+  const plan = status.plan === 'lifetime' ? '永久' : status.plan.toUpperCase()
+  if (status.expire_at && status.days_left !== null) {
+    return { text: `${plan} · 剩余 ${status.days_left} 天`, color: 'var(--state-live)' }
+  }
+  return { text: plan, color: 'var(--state-live)' }
+}
+
+export default function Titlebar({
+  page,
+  onNavigate,
+  serviceOk,
+  desktopReady,
+  version,
+  license,
+  updateSlot,
+}: Props) {
   const [theme, setTheme] = useState<'dark' | 'light'>(
     () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'),
   )
@@ -61,6 +84,20 @@ export default function Titlebar({ page, onNavigate, serviceOk, desktopReady, ve
       </nav>
 
       <div className="ml-auto flex items-center gap-2">
+        {updateSlot}
+
+        {/* 授权状态 */}
+        {license && (
+          <span
+            className="inline-flex h-control items-center gap-1.5 rounded-sm border border-line px-2 text-[11px]"
+            title={license.expire_at ? `到期：${license.expire_at.slice(0, 10)}` : license.reason || '永久授权'}
+            style={{ color: licenseLabel(license)?.color }}
+          >
+            <i className="h-1.5 w-1.5 rounded-full" style={{ background: 'currentColor' }} />
+            <span className="text-ink-secondary">{licenseLabel(license)?.text}</span>
+          </span>
+        )}
+
         {/* 服务状态 */}
         <span className="inline-flex h-control items-center gap-1.5 rounded-sm border border-line px-2 text-[11px] text-ink-secondary">
           <i

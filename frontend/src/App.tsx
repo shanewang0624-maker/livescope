@@ -4,7 +4,10 @@ import Titlebar, { NAV, type PageKey } from './components/Titlebar'
 import RoomList from './components/RoomList'
 import Monitor from './pages/Monitor'
 import Placeholder from './pages/Placeholder'
+import LicenseGate from './components/LicenseGate'
+import UpdatePill from './components/UpdatePill'
 import { desktop, fitViewport, waitForShell, type AppInfo } from './lib/desktop'
+import { licenseApi, updateApi, type LicenseStatus, type UpdateCheck } from './lib/api'
 import { MOCK_ROOMS, type Room } from './mocks/feed'
 
 export const DESIGN_W = 1440
@@ -27,6 +30,8 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   // 旧数据提示条：仅本会话可收起，不触碰旧数据
   const [legacyHidden, setLegacyHidden] = useState(false)
+  const [license, setLicense] = useState<LicenseStatus | null>(null)
+  const [update, setUpdate] = useState<UpdateCheck | null>(null)
 
   // 启动：健康检查 → 视口校准 → 壳信息 → 桌面能力可用性
   useEffect(() => {
@@ -37,6 +42,14 @@ export default function App() {
         if (alive) setServiceOk(res.ok)
       } catch {
         if (alive) setServiceOk(false)
+      }
+
+      // 授权状态：拿到就渲染，未激活立刻上锁（不等窗口校准）
+      try {
+        const status = await licenseApi.status()
+        if (alive) setLicense(status)
+      } catch {
+        /* 后端不可用时保持 null，不误判为未授权 */
       }
 
       const shell = await waitForShell(2500)
@@ -58,6 +71,23 @@ export default function App() {
     }
   }, [])
 
+  // 更新检查：延后 4 秒再发，绝不和首屏抢带宽；失败静默
+  useEffect(() => {
+    let alive = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await updateApi.check()
+        if (alive && result.update_available) setUpdate(result)
+      } catch {
+        /* 断网 / 未配置更新源：静默 */
+      }
+    }, 4000)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [])
+
   // 极简路由：pushState + popstate，不引 router
   const navigate = useCallback((next: PageKey) => {
     const target = NAV.find((n) => n.key === next)!
@@ -75,6 +105,7 @@ export default function App() {
 
   const current = rooms.find((r) => r.id === activeRoom) ?? rooms[0]
   const showLegacy = !!info?.legacy_data_detected && !legacyHidden && page === 'monitor'
+  const locked = license !== null && !license.valid
 
   return (
     <div className="flex h-full flex-col bg-canvas text-ink">
@@ -84,6 +115,8 @@ export default function App() {
         serviceOk={serviceOk}
         desktopReady={desktopReady}
         version={info?.version ?? '0.1.0'}
+        license={license}
+        updateSlot={update ? <UpdatePill check={update} /> : null}
       />
 
       {/* 首启动旧数据探测提示：只读、克制、可收起 */}
@@ -136,9 +169,20 @@ export default function App() {
           {page === 'history' && <Placeholder title="历史直播" desc="历史归档与复盘，Phase 3 接入。" />}
           {page === 'agent' && <Placeholder title="内容 Agent" desc="话术生成与内容工作流，Phase 4 接入。" />}
           {page === 'health' && <Placeholder title="运行健康" desc="采集健康度与资源占用，Phase 4 接入。" />}
-          {page === 'settings' && <Placeholder title="设置" desc="采集参数、授权与更新，Phase 2 接入。" />}
+          {page === 'settings' && <Placeholder title="设置" desc="采集参数、授权与更新，Phase 3 接入。" />}
         </main>
       </div>
+
+      {/* 未激活 / 已过期：整屏上锁，激活成功后原地解锁 */}
+      {locked && license && (
+        <LicenseGate
+          status={license}
+          onActivated={(next) => {
+            setLicense(next)
+            setServiceOk(true)
+          }}
+        />
+      )}
     </div>
   )
 }

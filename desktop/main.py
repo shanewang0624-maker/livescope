@@ -297,6 +297,15 @@ def main() -> int:
     backend_server.set_window(window)
     backend_server.set_window_fitter(fit_window)
 
+    def _quit_from_backend() -> None:
+        """更新完成后由 /api/update/apply 触发：关窗口 → webview.start 返回 → 进程退出，"""
+        try:
+            window.destroy()
+        except Exception:  # noqa: BLE001 — 窗口已销毁时直接硬退，别让更新器干等
+            os._exit(0)
+
+    backend_server.set_quit_callback(_quit_from_backend)
+
     try:
         webview.start(gui="edgechromium", debug=False)
     except Exception as exc:  # noqa: BLE001

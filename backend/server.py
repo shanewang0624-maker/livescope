@@ -30,11 +30,28 @@ import license as license_mod  # noqa: E402
 import paths as paths_mod  # noqa: E402
 import updater as updater_mod  # noqa: E402
 
-APP_VERSION = "0.1.0"
+APP_NAME = "观播台 · LiveScope"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18766
 
 DIST_DIR = BACKEND_DIR.parent / "frontend" / "dist"
+PROGRAM_DIR = BACKEND_DIR.parent
+
+
+def _resolve_version() -> str:
+    """版本号以安装目录下的 VERSION 文件为准，便于更新包在不改代码的情况下升级。"""
+    marker = PROGRAM_DIR / "VERSION"
+    if marker.is_file():
+        try:
+            text = marker.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        except OSError:
+            pass
+    return "0.1.0"
+
+
+APP_VERSION = _resolve_version()
 
 # 桌面壳在创建窗口后注册的真实窗口对象；纯后端模式（浏览器调试）下为 None
 _window_ref = None
@@ -61,6 +78,23 @@ _window_fitter = None
 def set_window_fitter(fn) -> None:
     global _window_fitter
     _window_fitter = fn
+
+
+# 更新完成后需要让主进程退出：由桌面壳注册真正能关闭窗口的回调
+_quit_callback = None
+
+
+def set_quit_callback(fn) -> None:
+    global _quit_callback
+    _quit_callback = fn
+
+
+def request_quit(delay: float = 0.6) -> None:
+    """延迟退出，先把 HTTP 响应发回前端。"""
+    if _quit_callback is None:
+        return
+    loop = asyncio.get_event_loop()
+    loop.call_later(delay, _quit_callback)
 
 
 async def api_window_fit(request: web.Request) -> web.Response:
@@ -176,13 +210,74 @@ async def api_health(request: web.Request) -> web.Response:
 
 
 async def api_update_check(request: web.Request) -> web.Response:
-    """Phase 0：仅做协议演示与连通性验证，不执行替换。"""
+    """检查更新。超时/断网一律静默降级，绝不让前端卡住。"""
     ctx: dict = request.app["ctx"]
     repo = request.query.get("repo") or ctx.get("update_repo", "")
     if not repo:
-        return web.json_response({"update_available": False, "current": APP_VERSION, "error": "未配置更新仓库"})
+        return web.json_response(
+            {"update_available": False, "current": APP_VERSION, "error": "未配置更新源", "source": ""}
+        )
     result = await updater_mod.check_update(repo, APP_VERSION)
+    ctx["manifest"] = result.manifest
+    ctx["update_check"] = result.as_dict()
     return web.json_response(result.as_dict())
+
+
+async def api_update_download(request: web.Request) -> web.Response:
+    """开始下载（后台任务 + 前端轮询进度）。只接受 check 阶段缓存的 manifest。"""
+    ctx: dict = request.app["ctx"]
+    manifest = ctx.get("manifest")
+    if manifest is None:
+        return web.json_response({"ok": False, "error": "请先检查更新"}, status=409)
+    try:
+        state = updater_mod.start_download(manifest)
+    except Exception as exc:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+    return web.json_response({"ok": True, **state})
+
+
+async def api_update_progress(request: web.Request) -> web.Response:
+    return web.json_response(updater_mod.progress())
+
+
+async def api_update_apply(request: web.Request) -> web.Response:
+    """拉起独立替换进程，然后主进程优雅退出。"""
+    ctx: dict = request.app["ctx"]
+    manifest = ctx.get("manifest")
+    if manifest is None:
+        return web.json_response({"ok": False, "error": "请先检查更新"}, status=409)
+    if not ctx.get("desktop"):
+        return web.json_response({"ok": False, "error": "浏览器调试模式下不支持自更新"}, status=503)
+    try:
+        result = updater_mod.request_apply(manifest)
+    except Exception as exc:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    request_quit()
+    return web.json_response({"ok": True, **result})
+
+
+# ── 授权 ──────────────────────────────────────────────────────────────
+async def api_license_status(request: web.Request) -> web.Response:
+    status = license_mod.verify_license()
+    return web.json_response({"ok": True, "version": APP_VERSION, **status.as_dict()})
+
+
+async def api_license_activate(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "请求体不是合法 JSON"}, status=400)
+
+    token = str(body.get("token", "")).strip()
+    if not token:
+        return web.json_response({"ok": False, "error": "授权码不能为空"}, status=400)
+
+    status = license_mod.activate(token)
+    return web.json_response(
+        {"ok": status.valid, "error": "" if status.valid else status.reason, **status.as_dict()},
+        status=200 if status.valid else 400,
+    )
 
 
 async def api_mock_stream(request: web.Request) -> web.StreamResponse:
@@ -329,6 +424,10 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
     data_paths = paths_mod.DataPaths.resolve()
     legacy = paths_mod.probe_legacy_data(data_paths)
 
+    # 更新源优先级：显式参数 → 环境变量 → 数据目录 updates.json
+    source = update_repo or updater_mod.resolve_source(data_paths.root)
+    updater_mod.configure(source)
+
     if legacy.detected:
         LOG.info("检测到旧版数据（只读，未修改）：%s", ", ".join(legacy.paths))
         paths_mod.write_first_run_marker(
@@ -346,11 +445,18 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
         "legacy": legacy,
         "dist": (dist or DIST_DIR).resolve(),
         "desktop": desktop_mode,
-        "update_repo": update_repo,
+        "update_repo": source,
+        "manifest": None,
+        "update_check": None,
     }
 
     app.router.add_get("/api/health", api_health)
+    app.router.add_get("/api/license/status", api_license_status)
+    app.router.add_post("/api/license/activate", api_license_activate)
     app.router.add_get("/api/update/check", api_update_check)
+    app.router.add_post("/api/update/download", api_update_download)
+    app.router.add_get("/api/update/progress", api_update_progress)
+    app.router.add_post("/api/update/apply", api_update_apply)
     app.router.add_get("/api/mock/stream", api_mock_stream)
     # fit 必须先于 {action} 注册，否则会被通配路由吃掉
     app.router.add_post("/api/window/fit", api_window_fit)
