@@ -24,6 +24,8 @@ export interface Product {
   origin?: number
   image?: string
   spec: string
+  /** 当前讲解中的那一件 */
+  current?: boolean
 }
 
 export interface Room {
@@ -98,6 +100,7 @@ export const MOCK_PRODUCTS: Product[] = TITLES.map((title, i) => ({
   price: [349, 259, 429, 299, 239, 129, 399, 599][i],
   origin: [399, 299, 499, 349, 279, 159, 459, 699][i],
   spec: ['M/L/XL', 'S/M/L', '均码', 'S/M/L', 'S/M/L', '均码', 'M/L/XL', 'S/M'][i],
+  current: i === 2,
 }))
 
 export const MOCK_ROOMS: Room[] = [

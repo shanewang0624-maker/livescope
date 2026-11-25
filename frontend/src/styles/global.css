@@ -51,27 +51,31 @@
     color: #fff;
   }
 
-  /* 细滚动条 */
+  /* 极细悬浮滚动条：4px、透明轨道、Hover 提亮 */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
   }
   ::-webkit-scrollbar {
-    width: 9px;
-    height: 9px;
+    width: 4px;
+    height: 4px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.11);
     border-radius: 99px;
-    border: 2px solid transparent;
-    background-clip: content-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.22);
-    background-clip: content-box;
+    background: rgba(255, 255, 255, 0.24);
+  }
+  /* 滚动条与内容之间留出不贴边的呼吸位 */
+  .scroll-soft {
+    padding-right: 6px;
+  }
+  .scroll-soft::-webkit-scrollbar {
+    width: 4px;
   }
 }
 

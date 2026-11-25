@@ -53,6 +53,46 @@ def set_window(win) -> None:
 def app_window():
     return _window_ref
 
+
+# 视口校准：Win32 细节只存在于桌面壳，后端保持跨平台可导入
+_window_fitter = None
+
+
+def set_window_fitter(fn) -> None:
+    global _window_fitter
+    _window_fitter = fn
+
+
+async def api_window_fit(request: web.Request) -> web.Response:
+    """按前端上报的 CSS 目标尺寸 + devicePixelRatio 校准窗口物理尺寸。
+
+    请求体：{"target_w": 1440, "target_h": 900, "dpr": 1.55}
+    返回实际生效的 CSS / 物理尺寸，供前端核对。
+    """
+    win = app_window()
+    if win is None or _window_fitter is None:
+        return web.json_response({"ok": False, "error": "当前不在桌面壳内运行"}, status=503)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": "请求体不是合法 JSON"}, status=400)
+
+    try:
+        target_w = max(320.0, float(body.get("target_w", 1440)))
+        target_h = max(240.0, float(body.get("target_h", 900)))
+        dpr = float(body.get("dpr") or 1.0)
+    except (TypeError, ValueError):
+        return web.json_response({"ok": False, "error": "target_w / target_h / dpr 必须是数字"}, status=400)
+
+    try:
+        result = _window_fitter(win, target_w, target_h, dpr)
+    except Exception as exc:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    _win_state["maximized"] = False
+    return web.json_response({"ok": True, **result})
+
+
 CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -146,11 +186,25 @@ async def api_update_check(request: web.Request) -> web.Response:
 
 
 async def api_mock_stream(request: web.Request) -> web.StreamResponse:
-    """SSE 压测流：22 次/秒批次，每次 1–3 条弹幕 + 周期性话术。
+    """SSE 压测流。
+
+    参数：
+    - rate: 弹幕条/秒（默认 25，压测用 50，限幅 1–200）
+    - speech: 每隔多少条弹幕插一条话术（默认 40，0 = 不说话术）
 
     设计目的：让前端虚拟列表在接近真实高峰的速率下被压测，
     同时验证 rAF 合批是否把 React 重渲染次数压住了。
     """
+    try:
+        rate = int(request.query.get("rate", 25))
+    except ValueError:
+        rate = 25
+    rate = max(1, min(200, rate))
+    try:
+        speech_every = int(request.query.get("speech", 40))
+    except ValueError:
+        speech_every = 40
+
     response = web.StreamResponse(
         headers={
             "Content-Type": "text/event-stream; charset=utf-8",
@@ -161,17 +215,28 @@ async def api_mock_stream(request: web.Request) -> web.StreamResponse:
     )
     await response.prepare(request)
 
-    tick = 0
+    # 50ms 一个 tick；按经过时间累计应发条数，避免 asyncio 计时抖动把速率拖低
+    tick_sec = 0.05
+    loop = asyncio.get_event_loop()
+    start = loop.time()
+    sent_total = 0
+    marked = 0
     try:
         await response.write(b": connected\n\n")
         while True:
-            tick += 1
-            payload: dict = {"chats": [_make_chat() for _ in range(random.randint(1, 3))]}
-            if tick % 18 == 0:
+            await asyncio.sleep(tick_sec)
+            due = int(rate * (loop.time() - start)) - sent_total
+            if due <= 0:
+                continue
+            sent_total += due
+
+            payload: dict = {"chats": [_make_chat() for _ in range(due)]}
+            marked += due
+            if speech_every > 0 and marked >= speech_every:
+                marked = 0
                 payload["speech"] = [_make_speech()]
             chunk = f"data: {json.dumps({'type': 'batch', 'payload': payload}, ensure_ascii=False)}\n\n"
             await response.write(chunk.encode("utf-8"))
-            await asyncio.sleep(0.045)
     except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
         pass
     finally:
@@ -287,6 +352,8 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
     app.router.add_get("/api/health", api_health)
     app.router.add_get("/api/update/check", api_update_check)
     app.router.add_get("/api/mock/stream", api_mock_stream)
+    # fit 必须先于 {action} 注册，否则会被通配路由吃掉
+    app.router.add_post("/api/window/fit", api_window_fit)
     app.router.add_get("/api/window/{action}", api_window)
     app.router.add_post("/api/window/{action}", api_window)
     app.router.add_get("/{tail:.*}", spa_handler)

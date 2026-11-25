@@ -91,3 +91,59 @@ export async function waitForShell(timeout = 2500): Promise<boolean> {
   }
   return false
 }
+
+export interface FitResult {
+  ok: boolean
+  dpr?: number
+  requested_css?: [number, number]
+  physical?: [number, number]
+  css?: [number, number]
+  work_area?: [number, number]
+  clamped?: boolean
+}
+
+const FIT_MARKER = 'livescope-viewport-fit'
+
+/**
+ * 视口校准：把窗口调到 target 指定的 CSS 尺寸。
+ *
+ * 只在「首次启动」或「显示缩放变了」时才执行，避免用户手动拉伸窗口后
+ * 下次启动被强行重置。
+ */
+export async function fitViewport(
+  targetW = 1440,
+  targetH = 900,
+  version = '0',
+  force = false,
+): Promise<FitResult | null> {
+  const dpr = Number(window.devicePixelRatio.toFixed(3)) || 1
+  if (!force) {
+    try {
+      const raw = localStorage.getItem(FIT_MARKER)
+      if (raw) {
+        const prev = JSON.parse(raw) as { dpr?: number; v?: string }
+        if (prev.dpr === dpr && prev.v === version) return null
+      }
+    } catch {
+      /* 读不到就当作首次 */
+    }
+  }
+
+  try {
+    const res = await fetch('/api/window/fit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_w: targetW, target_h: targetH, dpr }),
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as FitResult
+    try {
+      localStorage.setItem(FIT_MARKER, JSON.stringify({ dpr, v: version }))
+    } catch {
+      /* ignore */
+    }
+    return data
+  } catch {
+    return null
+  }
+}

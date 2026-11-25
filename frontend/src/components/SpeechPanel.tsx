@@ -1,8 +1,12 @@
 import { Virtuoso } from 'react-virtuoso'
 import { Copy, Download } from 'lucide-react'
 import { fmtTime, type SpeechLine } from '../mocks/feed'
+import { useStickyScroll } from '../lib/useStickyScroll'
+import NewItemsPill from './NewItemsPill'
 
 export default function SpeechPanel({ lines }: { lines: SpeechLine[] }) {
+  const sticky = useStickyScroll(lines.length)
+
   return (
     <section className="panel flex h-full min-h-0 flex-col overflow-hidden">
       <div className="panel-head">
@@ -13,7 +17,7 @@ export default function SpeechPanel({ lines }: { lines: SpeechLine[] }) {
         <span className="state-dot ml-1 text-2xs" style={{ color: 'var(--state-live)' }}>
           识别中
         </span>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex items-center gap-0.5">
           <button type="button" className="titlebar-btn h-6 w-6" title="复制">
             <Copy size={12} strokeWidth={1.6} />
           </button>
@@ -23,27 +27,29 @@ export default function SpeechPanel({ lines }: { lines: SpeechLine[] }) {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1">
         {lines.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-xs text-ink-muted">
-            等待主播开播…
-          </div>
+          <div className="flex h-full items-center justify-center text-xs text-ink-muted">等待主播开播…</div>
         ) : (
           <Virtuoso
+            ref={sticky.listRef}
             data={lines}
-            followOutput="auto"
+            followOutput={sticky.followOutput}
+            atBottomStateChange={sticky.onAtBottomChange}
+            atBottomThreshold={24}
             increaseViewportBy={{ top: 200, bottom: 400 }}
+            className="scroll-soft"
             itemContent={(_, line) => (
-              <div
-                className="grid grid-cols-[56px_minmax(0,1fr)] border-b border-line-subtle px-3 py-[11px] transition-colors hover:bg-white/[0.025]"
-                style={{ gridTemplateColumns: '56px minmax(0,1fr)' }}
-              >
-                <time className="tnum pt-0.5 text-xs text-ink-muted">{fmtTime(line.ts)}</time>
-                <p className="text-[13px] leading-[1.72] text-ink">{line.text}</p>
+              <div className="flex gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.022]">
+                <time className="tnum w-[38px] shrink-0 pt-[3px] text-[10.5px] leading-none text-ink-muted">
+                  {fmtTime(line.ts)}
+                </time>
+                <p className="min-w-0 flex-1 text-[13px] leading-[1.72] text-ink">{line.text}</p>
               </div>
             )}
           />
         )}
+        <NewItemsPill unread={sticky.unread} onClick={sticky.scrollToBottom} label="段新话术" />
       </div>
 
       <div className="flex items-center justify-between border-t border-line-subtle px-3 py-1.5 text-2xs text-ink-muted">

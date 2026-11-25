@@ -1,27 +1,53 @@
-import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
-import { ExternalLink, Radio } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
+import { Activity, ExternalLink, Radio } from 'lucide-react'
 import SpeechPanel from '../components/SpeechPanel'
 import ProductPanel from '../components/ProductPanel'
 import DanmakuPanel from '../components/DanmakuPanel'
 import { useLiveFeed } from '../lib/useLiveFeed'
 import type { Room } from '../mocks/feed'
 
+const DEFAULT_LAYOUT = [40, 30, 30]
+const STRESS_RATE = 50
+const STRESS_SECONDS = 30
+
 export default function Monitor({ room }: { room: Room }) {
-  const { chats, speech, connected } = useLiveFeed()
+  const [stressLeft, setStressLeft] = useState(0)
+  const { chats, speech, connected } = useLiveFeed({
+    rate: stressLeft > 0 ? STRESS_RATE : 25,
+    speechEvery: stressLeft > 0 ? 0 : 40,
+  })
+
+  const p1 = useRef<ImperativePanelHandle>(null)
+  const p2 = useRef<ImperativePanelHandle>(null)
+  const p3 = useRef<ImperativePanelHandle>(null)
+
+  const resetLayout = useCallback(() => {
+    p1.current?.resize(DEFAULT_LAYOUT[0])
+    p2.current?.resize(DEFAULT_LAYOUT[1])
+    p3.current?.resize(DEFAULT_LAYOUT[2])
+  }, [])
+
+  // 压测倒计时
+  useEffect(() => {
+    if (stressLeft <= 0) return
+    const t = window.setTimeout(() => setStressLeft((s) => s - 1), 1000)
+    return () => window.clearTimeout(t)
+  }, [stressLeft])
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2.5">
       {/* 房间头部 */}
       <section className="panel shrink-0">
-        <div className="flex items-center gap-2.5 px-3.5 py-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-subtle text-xs font-semibold text-ink">
+        <div className="flex items-center gap-2.5 px-3.5 py-2">
+          <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-subtle text-[11px] font-semibold text-ink">
             {room.name.slice(0, 1)}
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-[13px] font-semibold text-ink">{room.name}</h1>
               <span
-                className="state-dot text-2xs"
+                className="state-dot shrink-0 text-2xs"
                 style={{ color: room.live ? 'var(--state-live)' : 'var(--text-muted)' }}
               >
                 {room.live ? '直播中' : '未开播'}
@@ -29,15 +55,33 @@ export default function Monitor({ room }: { room: Room }) {
             </div>
             <div className="mt-0.5 flex items-center gap-2 text-2xs text-ink-muted">
               <span className="truncate">{room.title}</span>
-              {room.live && <span className="tnum">· {room.online.toLocaleString()} 人在线</span>}
+              {room.live && <span className="tnum shrink-0">· {room.online.toLocaleString()} 人在线</span>}
             </div>
           </div>
 
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <span className="inline-flex h-6 items-center gap-1.5 rounded-sm border border-line px-2 text-2xs text-ink-secondary">
-              <Radio size={11} strokeWidth={1.6} style={{ color: connected ? 'var(--state-live)' : 'var(--state-warn)' }} />
-              {connected ? 'SSE 已连接' : '本地兜底模式'}
+              <Radio
+                size={11}
+                strokeWidth={1.6}
+                style={{ color: connected ? 'var(--state-live)' : 'var(--state-warn)' }}
+              />
+              {connected ? 'SSE 已连接' : '本地兜底'}
             </span>
+            <button
+              type="button"
+              onClick={() => setStressLeft((s) => (s > 0 ? 0 : STRESS_SECONDS))}
+              title={`以 ${STRESS_RATE} 条/秒推送 ${STRESS_SECONDS} 秒，验证虚拟列表与吸底`}
+              className="inline-flex h-6 items-center gap-1 rounded-sm border px-2 text-2xs transition-colors"
+              style={
+                stressLeft > 0
+                  ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'rgba(77,163,255,.10)' }
+                  : { borderColor: 'var(--border-default)', color: 'var(--text-secondary)' }
+              }
+            >
+              <Activity size={11} strokeWidth={1.7} />
+              <span className="tnum">{stressLeft > 0 ? `压测 ${stressLeft}s` : `压测 ${STRESS_RATE}/s`}</span>
+            </button>
             <button
               type="button"
               className="inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-subtle px-2 text-2xs text-ink-secondary transition-colors hover:border-line-strong hover:text-ink"
@@ -49,16 +93,20 @@ export default function Monitor({ room }: { room: Room }) {
       </section>
 
       {/* 三栏 4 : 3 : 3 */}
-      <PanelGroup direction="horizontal" autoSaveId="livescope-main-columns" className="min-h-0 flex-1">
-        <Panel defaultSize={40} minSize={26} className="min-w-0">
+      <PanelGroup
+        direction="horizontal"
+        autoSaveId="livescope-main-columns"
+        className="min-h-0 flex-1"
+      >
+        <Panel ref={p1} defaultSize={DEFAULT_LAYOUT[0]} minSize={26} className="min-w-0">
           <SpeechPanel lines={speech} />
         </Panel>
-        <ResizeBar />
-        <Panel defaultSize={30} minSize={20} className="min-w-0">
+        <ResizeBar onReset={resetLayout} />
+        <Panel ref={p2} defaultSize={DEFAULT_LAYOUT[1]} minSize={20} className="min-w-0">
           <ProductPanel />
         </Panel>
-        <ResizeBar />
-        <Panel defaultSize={30} minSize={20} className="min-w-0">
+        <ResizeBar onReset={resetLayout} />
+        <Panel ref={p3} defaultSize={DEFAULT_LAYOUT[2]} minSize={20} className="min-w-0">
           <DanmakuPanel messages={chats} />
         </Panel>
       </PanelGroup>
@@ -66,11 +114,35 @@ export default function Monitor({ room }: { room: Room }) {
   )
 }
 
-/** 1px 细线手柄，hover / 拖拽时提亮为 2px 主色 */
-function ResizeBar() {
+/**
+ * 1px 细线 + 6px 隐形热区；hover / 拖拽提亮为 2px 主色；双击复位 4:3:3。
+ * 拖拽期间禁用全局文本选中，避免整页被刷蓝。
+ */
+function ResizeBar({ onReset }: { onReset: () => void }) {
+  const lock = useCallback((on: boolean) => {
+    document.body.style.userSelect = on ? 'none' : ''
+    document.body.style.cursor = on ? 'col-resize' : ''
+  }, [])
+
+  useEffect(() => {
+    const release = () => lock(false)
+    window.addEventListener('pointerup', release)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('blur', release)
+      lock(false)
+    }
+  }, [lock])
+
   return (
-    <PanelResizeHandle className="group relative mx-1 w-2 shrink-0 outline-none">
-      <span className="absolute inset-y-3 left-1/2 w-px -translate-x-1/2 bg-line transition-all duration-150 group-hover:w-0.5 group-hover:bg-accent group-data-[resize-handle-state=drag]:w-0.5 group-data-[resize-handle-state=drag]:bg-accent" />
+    <PanelResizeHandle
+      onDoubleClick={onReset}
+      onPointerDown={() => lock(true)}
+      title="双击复位 4:3:3"
+      className="group relative w-1.5 shrink-0 cursor-col-resize outline-none"
+    >
+      <span className="absolute inset-y-2 left-1/2 w-px -translate-x-1/2 bg-line transition-all duration-150 group-hover:w-0.5 group-hover:bg-accent group-data-[resize-handle-state=drag]:w-0.5 group-data-[resize-handle-state=drag]:bg-accent" />
     </PanelResizeHandle>
   )
 }
