@@ -36,3 +36,7 @@ Thumbs.db
 .gh_token
 gh_login.log
 gh_login2.log
+
+# 发行方内部工具（不入库、不公开）
+tools/keygen.py
+.livescope-keys/
