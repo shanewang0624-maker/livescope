@@ -10,6 +10,13 @@ const fmtTime = (iso?: string) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+/** 旧库不少行把原价存成 ¥0，这种不显示，免得变成「¥889 ¥0」。 */
+const realOrigin = (value?: string) => {
+  if (!value) return ''
+  const num = value.replace(/[^\d.]/g, '')
+  return num && Number(num) > 0 ? value : ''
+}
+
 export default function History() {
   const [sessions, setSessions] = useState<ArchiveSession[]>([])
   const [active, setActive] = useState('')
@@ -101,6 +108,9 @@ export default function History() {
                 </div>
                 <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-ink-muted">
                   <span className="tnum">{fmtTime(s.first_seen)}</span>
+                  {s.product_count > 0 && (
+                    <span style={{ color: 'var(--text-secondary)' }}>· 商品 {s.product_count}</span>
+                  )}
                   {s.transcript_count > 0 && <span>· 话术 {s.transcript_count}</span>}
                 </div>
               </button>
@@ -198,7 +208,7 @@ export default function History() {
                       </td>
                       <td className="px-2 py-1.5 align-middle">
                         <span className="price tnum text-[12.5px] text-ink">{p.price || '—'}</span>
-                        {p.original_price && (
+                        {realOrigin(p.original_price) && (
                           <del className="price ml-1.5 text-[10px] text-ink-muted">{p.original_price}</del>
                         )}
                       </td>

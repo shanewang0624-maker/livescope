@@ -26,8 +26,9 @@ import aiohttp
 
 LOG = logging.getLogger(__name__)
 
-IDLE_SECONDS = 20                 # 空闲轮询间隔
-BATCH = 24                        # 每轮最多补几张
+IDLE_SECONDS = 8                  # 空闲轮询间隔
+BATCH = 60                        # 每轮最多补几张
+CONCURRENCY = 6                   # 同时下载数，兼顾速度与采集带宽
 MAX_BYTES = 6 * 1024 * 1024       # 单图上限，超过视为异常资源
 TIMEOUT = 12
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
@@ -140,11 +141,11 @@ class MediaCache:
         from products import safe_image_url  # 引擎内的 URL 白名单（协议 + 主机）
 
         done = 0
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=TIMEOUT),
-            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://live.douyin.com/"},
-        ) as session:
-            for broadcast_id, product_id, image_url in rows:
+        sem = asyncio.Semaphore(CONCURRENCY)
+
+        async def one(broadcast_id, product_id, image_url) -> None:
+            nonlocal done
+            async with sem:
                 try:
                     if await self._one(session, broadcast_id, product_id, image_url, safe_image_url):
                         done += 1
@@ -152,9 +153,15 @@ class MediaCache:
                     raise
                 except Exception as exc:  # noqa: BLE001 — 单张失败不中断批次
                     LOG.debug("商品图下载失败 %s: %s", product_id, type(exc).__name__)
+
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=TIMEOUT),
+            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://live.douyin.com/"},
+        ) as session:
+            await asyncio.gather(*(one(*row) for row in rows))
         if done:
-            LOG.info("商品图缓存 +%d 张（累计 %d 张 / %.1f MB）",
-                     done, self.stats()["count"], self.stats()["bytes"] / 1048576)
+            LOG.info("商品图缓存 +%d/%d 张（累计 %d 张 / %.1f MB）",
+                     done, len(rows), self.stats()["count"], self.stats()["bytes"] / 1048576)
 
     async def _one(self, session, broadcast_id, product_id, image_url, validate) -> bool:
         url = image_url

@@ -120,6 +120,24 @@ python desktop/main.py
 
 > 升级只替换程序文件，**不会**触碰上述目录。
 
+### 从旧版迁移历史数据
+
+旧版「抖音直播监控台」的场次与商品可以迁进来（只迁三张表，不动弹幕/话术/录像，旧库全程只读）：
+
+```bash
+# 先看会迁多少
+python tools/migrate_legacy_products.py --dry-run
+
+# 真跑（自动备份目标库到 %LOCALAPPDATA%\LiveScope\backup\）
+python tools/migrate_legacy_products.py
+
+# 只迁某个时间段 / 某些房间
+python tools/migrate_legacy_products.py --since 2026-11-01
+python tools/migrate_legacy_products.py --rooms <room_id>,<room_id>
+```
+
+迁移是幂等的，可反复跑；商品图由后台循环按「最近场次优先」逐张补齐。
+
 ---
 
 ## 打包与发布

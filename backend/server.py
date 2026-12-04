@@ -721,6 +721,22 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
             return web.json_response({"items": []})
         rid = request.query.get("rid", "").strip()
         rows = host.archive.list(rid or None)
+
+        # 批量补「本场商品数」：左侧列表一眼能看出哪场有货
+        counts: dict[str, int] = {}
+        ids = [str(r.get("id") or "") for r in rows]
+        for i in range(0, len(ids), 200):
+            chunk = [x for x in ids[i:i + 200] if x]
+            if not chunk:
+                continue
+            marks = ",".join("?" for _ in chunk)
+            for bid, n in host.store.db.execute(
+                f"SELECT broadcast_id, COUNT(*) FROM live_products WHERE broadcast_id IN ({marks})"
+                " GROUP BY broadcast_id",
+                chunk,
+            ):
+                counts[bid] = int(n)
+
         items = [
             {
                 "id": r.get("id"),
@@ -730,6 +746,7 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
                 "last_seen": r.get("last_seen"),
                 "transcript_count": r.get("transcript_count") or 0,
                 "video_count": r.get("video_count") or 0,
+                "product_count": counts.get(str(r.get("id") or ""), 0),
             }
             for r in rows
         ]

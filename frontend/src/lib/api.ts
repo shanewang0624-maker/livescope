@@ -163,6 +163,7 @@ export interface ArchiveSession {
   last_seen: string
   transcript_count: number
   video_count: number
+  product_count: number
 }
 
 export interface ArchivedProduct {
