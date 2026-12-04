@@ -720,7 +720,11 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
         if host.archive is None:
             return web.json_response({"items": []})
         rid = request.query.get("rid", "").strip()
-        rows = host.archive.list(rid or None)
+        try:
+            limit = max(1, min(2000, int(request.query.get("limit", "500"))))
+        except (TypeError, ValueError):
+            limit = 500
+        rows = host.archive.list(rid or None, limit=limit)
 
         # 批量补「本场商品数」：左侧列表一眼能看出哪场有货
         counts: dict[str, int] = {}

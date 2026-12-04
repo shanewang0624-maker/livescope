@@ -190,10 +190,11 @@ class Archive:
         if not ids:raise KeyError(sid)
         return ids
 
-    def list(self, rid=None, grouped=False, deleted=False):
+    def list(self, rid=None, grouped=False, deleted=False, limit=300):
         query='SELECT b.*, (SELECT COUNT(*) FROM speech_chunks s WHERE s.broadcast_id=b.id AND s.status=\'done\') transcript_count, (SELECT COUNT(*) FROM media_assets m WHERE m.broadcast_id=b.id) video_count FROM broadcasts b'
         query+=' WHERE 1=1' if deleted is None else ' WHERE b.deleted_at IS '+('NOT NULL' if deleted else 'NULL')
-        rows=[dict(r) for r in self.db.execute(query+(' AND b.room_id=?' if rid else '')+' ORDER BY first_seen DESC LIMIT 300',(rid,) if rid else ())]
+        rows=[dict(r) for r in self.db.execute(query+(' AND b.room_id=?' if rid else '')+' ORDER BY first_seen DESC LIMIT ?',
+                                               (*( (rid,) if rid else () ), int(limit)))]
         if not grouped:return rows
         result={}
         for row in rows:
