@@ -32,6 +32,15 @@ CONCURRENCY = 6                   # 同时下载数，兼顾速度与采集带�
 MAX_BYTES = 6 * 1024 * 1024       # 单图上限，超过视为异常资源
 TIMEOUT = 12
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
+# 抖音 CDN 用 URL 参数控制出图尺寸：`~tplv-resize:200:0` 是 200px 缩略图，
+# 换成 `0:0` 才是原图（实测 2324×2324 / 230KB）。落盘一律存原图，
+# 缩略图交给浏览器缩放即可，免得「想放大看一眼」时没料。
+RESIZE_PARAM = re.compile(r"~tplv-resize:\d+:\d+")
+
+
+def full_image_url(url: str) -> str:
+    """把 CDN 的 resize 参数改成 0:0，取原图。没有该参数的原样返回。"""
+    return RESIZE_PARAM.sub("~tplv-resize:0:0", url)
 
 # 抖音的 CDN 卡片常把 WebP 标成 jpeg，这里按 Content-Type 落盘，
 # 不信任 URL 后缀，也不做解码重编码（不引入 Pillow 依赖）。
@@ -194,7 +203,7 @@ class MediaCache:
                      done, len(rows), self.stats()["count"], self.stats()["bytes"] / 1048576)
 
     async def _one(self, session, broadcast_id, product_id, image_url, validate) -> bool:
-        url = image_url
+        url = full_image_url(image_url)      # 先升级成原图地址，再走重定向
         for _ in range(4):                        # 最多跟 4 跳重定向，逐跳校验
             url = validate(url)
             if not url:

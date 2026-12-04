@@ -1,7 +1,10 @@
 """数据路径管理 —— 程序与用户数据绝对分离。
 
 铁律：
-- 所有可写数据都在 %LOCALAPPDATA%\\LiveScope\\ 下，绝不写进程序安装目录。
+- 默认所有可写数据在 %LOCALAPPDATA%\\LiveScope\\ 下，绝不写进程序安装目录。
+- 但允许用 config.json 的 `data_root` 把数据目录整体指到别的盘（比如 F:），
+  配置文件本身固定留在 %LOCALAPPDATA%\\LiveScope\\config.json —— 它必须先能被找到，
+  才知道数据去了哪里。
 - 旧版数据只做「只读探测」，Phase 0 不移动、不删除、不写入。
 """
 
@@ -15,6 +18,7 @@ from pathlib import Path
 
 APP_NAME = "LiveScope"
 APP_DIR_NAME = "LiveScope"
+CONFIG_NAME = "config.json"
 
 # 旧版（抖音直播监控台）可能的数据落点，按优先级排列
 LEGACY_CANDIDATES = (
@@ -36,6 +40,43 @@ def local_appdata() -> Path:
     return Path.home() / ".local" / "share"
 
 
+# ── 配置文件（固定留在 %LOCALAPPDATA%，数据可以搬走）──────────────────
+# config.json 必须待在固定位置：程序要先读到它，才知道数据被指到了哪个盘。
+# 所以它永远只有几百字节，搬数据时不搬它。
+#
+# 搬数据时要整体带走的清单（config.json 故意不在其中）
+DATA_DIRS = ("chrome-profile", "data", "models", "logs", "updates", "backup", "tmp", "engine")
+DATA_FILES = ("first-run.json", "window.json", "license.key", "license.state.json")
+
+
+def config_file() -> Path:
+    return local_appdata() / APP_DIR_NAME / CONFIG_NAME
+
+
+def read_config_raw() -> dict:
+    file = config_file()
+    try:
+        if file.is_file():
+            data = json.loads(file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+    return {}
+
+
+def configured_root() -> Path | None:
+    """`data_root` 指向的目录可用就返回它；盘不在 / 无权限则返回 None 静默回退。"""
+    raw = str(read_config_raw().get("data_root") or "").strip()
+    if not raw:
+        return None
+    try:
+        target = Path(raw).expanduser()
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    except OSError:
+        return None
+
+
 @dataclass
 class DataPaths:
     root: Path
@@ -46,7 +87,8 @@ class DataPaths:
 
     @classmethod
     def resolve(cls, root: Path | None = None) -> "DataPaths":
-        base = root or (local_appdata() / APP_DIR_NAME)
+        # 优先级：显式参数 → config.json 的 data_root → 默认 %LOCALAPPDATA%
+        base = root or configured_root() or (local_appdata() / APP_DIR_NAME)
         paths = cls(
             root=base,
             data=base / "data",
@@ -71,10 +113,8 @@ class DataPaths:
         }
 
 
-# ── 用户配置（%LOCALAPPDATA%\LiveScope\config.json）──────────────────
+# ── 用户配置（固定 %LOCALAPPDATA%\LiveScope\config.json）────────────
 # 只放运维级开关，不放敏感信息；读不到/写坏了都必须降级到默认值，绝不阻断启动。
-CONFIG_NAME = "config.json"
-
 DEFAULT_CONFIG: dict = {
     # ASR 并发 worker。模型是 4.4GB fp16，每个 worker 一份显存；
     # 默认 1，与旧版 18765 双开时留足余量（用户拍板）。
@@ -83,23 +123,28 @@ DEFAULT_CONFIG: dict = {
     "mirror_prefix": "",
     # 更新源覆盖（owner/repo 或完整 manifest 地址），留空用内置默认
     "release_repo": "",
+    # 数据根目录。留空 = %LOCALAPPDATA%\LiveScope；
+    # 填 F:\LiveScopeData 则把 chrome-profile / data / updates 等整体搬过去，
+    # C 盘只留这个几百字节的配置文件。
+    "data_root": "",
 }
 
 
-def user_config(paths: "DataPaths") -> dict:
+def user_config(paths: "DataPaths" | None = None) -> dict:
     """读取用户配置：合并默认值，任何异常都退回默认。
 
     首次运行时把默认值落盘一份，用户才有东西可改（`asr_workers` /
-    `mirror_prefix` / `release_repo`）。
+    `mirror_prefix` / `release_repo` / `data_root`）。
     """
     cfg = dict(DEFAULT_CONFIG)
-    file = paths.root / CONFIG_NAME
+    file = config_file()
     try:
         if file.is_file():
             data = json.loads(file.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 cfg.update({k: v for k, v in data.items() if v not in (None, "")})
         else:
+            file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2) + "\n",
                             encoding="utf-8")
     except (OSError, json.JSONDecodeError, ValueError):

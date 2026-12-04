@@ -110,13 +110,37 @@ python desktop/main.py
 
 ### 数据目录
 
+默认在 `%LOCALAPPDATA%\LiveScope\`，但可以用 `config.json` 的 `data_root`
+把数据整体搬到别的盘（C 盘只留这个几百字节的配置文件）：
+
+```jsonc
+{
+  "asr_workers": 1,
+  "mirror_prefix": "",
+  "release_repo": "",
+  "data_root": "F:\\LiveScopeData"   // 留空 = %LOCALAPPDATA%\LiveScope
+}
 ```
-%LOCALAPPDATA%\LiveScope\
-├─ config.json          # 用户配置（asr_workers / mirror_prefix / release_repo）
-├─ license.state.json   # 授权状态
-├─ updates\             # 下载的更新包、备份、worker 日志
-└─ data\                # 场次、弹幕、商品、话术等业务数据
+
 ```
+F:\LiveScopeData\                 ← data_root 指向的位置
+├─ chrome-profile\                # 抖音登录态（约 560 MB）
+├─ data\
+│   ├─ livescope.db               # 话术 / 弹幕 / 场次 / 商品
+│   └─ media\<场次>\<商品>.webp    # 商品图原图（约 1.6 GB）
+├─ updates\                       # 更新包与备份
+└─ tmp\                           # 音频切片（转写后即删）
+```
+
+命令行迁移（会自动备份、校验文件数与字节数）：
+
+```bash
+python tools/move_data_root.py --target F:\LiveScopeData --dry-run
+python tools/move_data_root.py --target F:\LiveScopeData
+```
+
+> **商品图存原图**：抖音 CDN 用 `~tplv-resize:200:0` 控制出图尺寸，程序会把它
+> 换成 `~tplv-resize:0:0` 取原图（实测 2324×2324 / 约 130 KB），而不是 200px 缩略图。
 
 > 升级只替换程序文件，**不会**触碰上述目录。
 
