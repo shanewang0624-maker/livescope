@@ -70,6 +70,12 @@ class MediaCache:
           PRIMARY KEY (broadcast_id, product_id)
         );
         CREATE INDEX IF NOT EXISTS product_media_broadcast ON product_media(broadcast_id);
+        CREATE TABLE IF NOT EXISTS product_media_miss (
+          broadcast_id TEXT NOT NULL, product_id TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT NOT NULL DEFAULT '', last_try TEXT NOT NULL,
+          PRIMARY KEY (broadcast_id, product_id)
+        );
         """)
         store.db.commit()
 
@@ -111,6 +117,8 @@ class MediaCache:
 
     # ── 后台补图 ────────────────────────────────────────────
     def _pending(self, limit: int):
+        # 失败 3 次以上的进冷却，24 小时后再试；否则失效链接会每轮重刷、
+        # 把队列头堵死，后面的新商品永远排不上。
         return self.store.db.execute(
             """SELECT p.broadcast_id, p.product_id, p.image_url
                  FROM live_products p
@@ -118,10 +126,29 @@ class MediaCache:
                   AND NOT EXISTS (SELECT 1 FROM product_media m
                                    WHERE m.broadcast_id = p.broadcast_id
                                      AND m.product_id = p.product_id)
+                  AND NOT EXISTS (SELECT 1 FROM product_media_miss f
+                                   WHERE f.broadcast_id = p.broadcast_id
+                                     AND f.product_id = p.product_id
+                                     AND f.attempts >= 3
+                                     AND julianday(f.last_try) > julianday('now', '-1 day'))
                 ORDER BY p.last_seen DESC
                 LIMIT ?""",
             (limit,),
         ).fetchall()
+
+    def _mark_miss(self, broadcast_id: str, product_id: str, reason: str) -> None:
+        try:
+            self.store.db.execute(
+                """INSERT INTO product_media_miss(broadcast_id,product_id,attempts,last_error,last_try)
+                   VALUES(?,?,1,?,?)
+                   ON CONFLICT(broadcast_id,product_id) DO UPDATE SET
+                     attempts=attempts+1, last_error=excluded.last_error, last_try=excluded.last_try""",
+                (broadcast_id, product_id, str(reason)[:80],
+                 datetime.now(timezone.utc).isoformat(timespec="seconds")),
+            )
+            self.store.db.commit()
+        except Exception:  # noqa: BLE001 — 记账失败不该影响主循环
+            pass
 
     async def _loop(self) -> None:
         # 首轮稍等，避开启动时采集器抢带宽
@@ -149,9 +176,12 @@ class MediaCache:
                 try:
                     if await self._one(session, broadcast_id, product_id, image_url, safe_image_url):
                         done += 1
+                    else:
+                        self._mark_miss(broadcast_id, product_id, "no_payload")
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 — 单张失败不中断批次
+                    self._mark_miss(broadcast_id, product_id, type(exc).__name__)
                     LOG.debug("商品图下载失败 %s: %s", product_id, type(exc).__name__)
 
         async with aiohttp.ClientSession(
