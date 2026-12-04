@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import Titlebar, { NAV, type PageKey } from './components/Titlebar'
 import RoomList from './components/RoomList'
 import Monitor from './pages/Monitor'
+import History from './pages/History'
 import Placeholder from './pages/Placeholder'
 import LicenseGate from './components/LicenseGate'
 import UpdatePill from './components/UpdatePill'
@@ -253,7 +254,7 @@ export default function App() {
               <EmptyMonitor onAdd={() => void loadRooms()} />
             ))}
           {page === 'room' && <Placeholder title="监控室" desc="多路并列监看，Phase 2 接入。" />}
-          {page === 'history' && <Placeholder title="历史直播" desc="历史归档与复盘，Phase 3 接入。" />}
+          {page === 'history' && <History />}
           {page === 'agent' && <Placeholder title="内容 Agent" desc="话术生成与内容工作流，Phase 4 接入。" />}
           {page === 'health' && <Placeholder title="运行健康" desc="采集健康度与资源占用，Phase 4 接入。" />}
           {page === 'settings' && <Placeholder title="设置" desc="采集参数、授权与更新，Phase 3 接入。" />}

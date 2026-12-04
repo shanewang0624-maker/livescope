@@ -45,6 +45,9 @@ RUNTIME_REQUIREMENTS = [
     "pywebview>=5.0,<6",
     "cryptography>=42",
     "playwright>=1.44,<2",
+    # 商品归档：导出 Excel 时把商品图嵌进单元格（product_export）
+    "Pillow>=10,<14",
+    "xlsxwriter>=3.1,<4",
 ]
 
 # 打包白名单：app/ 下只拷这些

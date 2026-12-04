@@ -154,6 +154,46 @@ export const roomsApi = {
   detail: (id: string) => getJson<{ ok: boolean; room: RoomDTO }>(`/api/rooms/${id}`),
 }
 
+// ── 历史场次与商品归档 ────────────────────────────────────────────────
+export interface ArchiveSession {
+  id: string
+  room_id: string
+  name: string
+  first_seen: string
+  last_seen: string
+  transcript_count: number
+  video_count: number
+}
+
+export interface ArchivedProduct {
+  broadcast_id?: string
+  product_id: string
+  name: string
+  price: string
+  original_price?: string
+  image_url: string
+  product_url?: string
+  first_seen?: string
+  last_seen?: string
+}
+
+export const archiveApi = {
+  list: (rid?: string) =>
+    getJson<{ items: ArchiveSession[] }>(
+      `/api/archives${rid ? `?rid=${encodeURIComponent(rid)}` : ''}`,
+    ),
+  products: (sid: string) =>
+    getJson<{ items: ArchivedProduct[]; result?: string }>(
+      `/api/archives/${encodeURIComponent(sid)}/products`,
+    ),
+  media: (broadcastIds: string[]) =>
+    getJson<{ broadcast_ids: string[]; images: Record<string, string> }>(
+      `/api/rooms/_/product-media?broadcast_ids=${encodeURIComponent(broadcastIds.join(','))}`,
+    ),
+  exportUrl: (rid: string, broadcastId: string) =>
+    `/api/rooms/${encodeURIComponent(rid)}/products/export.xlsx?broadcast_id=${encodeURIComponent(broadcastId)}`,
+}
+
 export interface EngineStatus {
   started: boolean
   uptime: number

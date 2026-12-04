@@ -643,6 +643,18 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
         except Exception as exc:  # noqa: BLE001
             LOG.exception("引擎启动失败")
             application["ctx"]["engine_error"] = f"{type(exc).__name__}: {exc}"
+            return
+
+        # 商品归档路由依赖 host.store / host.archive / host.product_store，
+        # 这几个对象在 host.start() 之后才存在，所以只能在这里注册。
+        try:
+            from products import register_products
+
+            host = application["ctx"]["host"]
+            register_products(application, host.store, host.archive, host.product_store)
+            LOG.info("商品归档路由已注册（/api/rooms/{rid}/products、导出、话术校准）")
+        except Exception:  # noqa: BLE001
+            LOG.exception("商品归档路由注册失败（不影响监控主链路）")
 
     async def _cleanup(application: web.Application) -> None:
         try:
@@ -652,6 +664,76 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
 
     app.on_startup.append(_startup)
     app.on_cleanup.append(_cleanup)
+
+    # ── 商品图本地缓存（由 engine_host.MediaCache 落盘到 data/media）──────
+    # 历史场次回看时 CDN 链接早已失效，这里给前端一个稳定的本地地址。
+    media_root = (data_paths.data / "media").resolve()
+
+    async def api_media(request: web.Request) -> web.Response:
+        tail = request.match_info.get("tail", "")
+        try:
+            target = (media_root / tail).resolve()
+        except (OSError, ValueError):
+            raise web.HTTPNotFound()
+        if not target.is_relative_to(media_root) or not target.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(target, headers={"Cache-Control": "public, max-age=86400"})
+
+    async def api_product_media(request: web.Request) -> web.Response:
+        """已缓存的商品图映射 {product_id: "/media/..."}，前端按需合并。
+
+        支持 `?broadcast_ids=a,b,c`（历史合并场次），也支持单个 `?broadcast_id=`。
+        """
+        host = request.app["ctx"]["host"]
+        if host.store is None:
+            return web.json_response({"broadcast_ids": [], "images": {}})
+
+        raw = request.query.get("broadcast_ids") or request.query.get("broadcast_id", "")
+        broadcast_ids = [part.strip() for part in raw.split(",") if part.strip()][:50]
+
+        if not broadcast_ids:
+            rid = request.match_info.get("rid", "")
+            if rid and host.archive is not None:
+                current = host.archive.current(rid)
+                broadcast_ids = [(current or {}).get("id") or ""]
+            if not broadcast_ids or not broadcast_ids[0]:
+                row = host.store.db.execute(
+                    "SELECT id FROM broadcasts WHERE room_id=? AND deleted_at IS NULL"
+                    " ORDER BY first_seen DESC LIMIT 1",
+                    (rid,),
+                ).fetchone()
+                broadcast_ids = [(row["id"] if row else "") or ""]
+            broadcast_ids = [bid for bid in broadcast_ids if bid]
+
+        images: dict[str, str] = {}
+        for bid in broadcast_ids:
+            for row in host.store.db.execute(
+                "SELECT product_id, path FROM product_media WHERE broadcast_id=?",
+                (bid,),
+            ):
+                images[row[0]] = f"/media/{row[1]}"
+        return web.json_response({"broadcast_ids": broadcast_ids, "images": images})
+
+    async def api_archives(request: web.Request) -> web.Response:
+        """历史场次列表（商品归档页的左侧栏）。"""
+        host = request.app["ctx"]["host"]
+        if host.archive is None:
+            return web.json_response({"items": []})
+        rid = request.query.get("rid", "").strip()
+        rows = host.archive.list(rid or None)
+        items = [
+            {
+                "id": r.get("id"),
+                "room_id": r.get("room_id"),
+                "name": r.get("name") or "",
+                "first_seen": r.get("first_seen"),
+                "last_seen": r.get("last_seen"),
+                "transcript_count": r.get("transcript_count") or 0,
+                "video_count": r.get("video_count") or 0,
+            }
+            for r in rows
+        ]
+        return web.json_response({"items": items})
 
     app.router.add_get("/api/health", api_health)
     app.router.add_get("/api/license/status", api_license_status)
@@ -671,6 +753,10 @@ def create_app(*, dist: Path | None = None, desktop_mode: bool = False, update_r
     app.router.add_post("/api/rooms/{rid}/open", api_room_open)
     app.router.add_post("/api/rooms/{rid}/login/done", api_room_login_done)
     app.router.add_get("/api/rooms/{rid}/chat", api_room_chat)
+    app.router.add_get("/api/rooms/{rid}/product-media", api_product_media)
+    app.router.add_get("/api/archives", api_archives)
+    # 静态商品图必须早于 SPA 通配，否则会被 index.html 吃掉
+    app.router.add_get("/media/{tail:.*}", api_media)
     app.router.add_get("/api/rooms/{rid}", api_room)
     app.router.add_delete("/api/rooms/{rid}", api_room)
     # fit 必须先于 {action} 注册，否则会被通配路由吃掉

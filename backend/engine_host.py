@@ -189,6 +189,8 @@ class EngineHost:
         self.chat = None
         self.speech = None
         self.monitor = None
+        self.product_store = None      # 商品归档（live_products / 场次商品明细）
+        self.media = None              # 商品图本地缓存
         self.started_at = 0.0
         self.runtime_env: dict = {}
         self.bootstrap: dict = {}
@@ -250,6 +252,19 @@ class EngineHost:
 
         self.monitor = Monitor(self.store, self.collector, NoopRecorder(), self.speech)
 
+        # 商品归档：引擎里 capture 的守卫是 `if self.product_store`，
+        # 装配层不给它就被静默跳过 —— 接上这里，商品才会写进 live_products。
+        from products import ProductStore
+
+        self.product_store = ProductStore(self.store)
+        self.monitor.product_store = self.product_store
+
+        # 商品图本地缓存：独立后台循环，按「库里已有、本地没有」补图
+        from media_cache import MediaCache
+
+        self.media = MediaCache(self.paths.data, self.store)
+        self.media.start()
+
         hub.hub.start()
         self.speech.scan()
         self.monitor.task = asyncio.create_task(self.monitor.run(), name="monitor")
@@ -260,6 +275,12 @@ class EngineHost:
                  self.paths.data / "livescope.db", self.paths.chrome_profile, model_root())
 
     async def stop(self) -> None:
+        if self.media is not None:
+            try:
+                await self.media.close()
+            except Exception:  # noqa: BLE001
+                LOG.exception("商品图缓存关闭失败")
+            self.media = None
         for closer in (self.chat, self.speech, self.monitor):
             if closer is None:
                 continue
